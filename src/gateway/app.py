@@ -67,6 +67,10 @@ STRIPPED_REQUEST = (HOP_BY_HOP - {"host"}) | {
 METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 # The bank list is filtered here, so fetch it whole from the API.
 _LIST_PAGE = 100_000
+# The most of a bank's MCP request the gateway holds to read its tool calls
+# before deciding (requirements/001-per-key-bank-access FR-010). A larger one
+# is refused with 413, so parallel requests cannot buffer without bound.
+MAX_MCP_BODY = 8 * 1024 * 1024
 
 
 def _error(status: int, detail: str) -> JSONResponse:
@@ -123,7 +127,34 @@ def _page_param(params: dict[str, str], name: str, default: int) -> int | None:
     return int(value) if value.isascii() and value.isdigit() else None
 
 
-def create_app(policy: Policy, upstream: str, transport: httpx.AsyncBaseTransport | None = None):
+class _BodyTooLargeError(Exception):
+    pass
+
+
+async def _bounded_body(request: HttpRequest, limit: int) -> bytes:
+    """The request body, read only while it stays within `limit` bytes; _BodyTooLargeError past it.
+
+    A declared length over the limit is refused before anything is read, and
+    a body that sends more than it declared, or declares nothing, is cut off
+    as soon as it passes the limit.
+    """
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > limit:
+        raise _BodyTooLargeError
+    received = bytearray()
+    async for chunk in request.stream():
+        received.extend(chunk)
+        if len(received) > limit:
+            raise _BodyTooLargeError
+    return bytes(received)
+
+
+def create_app(
+    policy: Policy,
+    upstream: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+    max_mcp_body: int = MAX_MCP_BODY,
+):
     """Build the gateway app; ``transport`` lets tests stand in for the API."""
 
     @asynccontextmanager
@@ -136,7 +167,9 @@ def create_app(policy: Policy, upstream: str, transport: httpx.AsyncBaseTranspor
             app.state.client = client
             yield
 
-    async def forward(request: HttpRequest, path: str, auth: str | None):
+    async def forward(
+        request: HttpRequest, path: str, auth: str | None, body: bytes | None = None
+    ):
         client: httpx.AsyncClient = request.app.state.client
         # Forward the raw path the policy checked, so the API resolves the same bank.
         query = request.url.query
@@ -144,7 +177,7 @@ def create_app(policy: Policy, upstream: str, transport: httpx.AsyncBaseTranspor
             request.method,
             path + (f"?{query}" if query else ""),
             headers=_forward_headers(request, auth),
-            content=request.stream(),
+            content=body if body is not None else request.stream(),
         )
         response = await client.send(upstream_request, stream=True)
         return _streamed(response)
@@ -190,13 +223,27 @@ def create_app(policy: Policy, upstream: str, transport: httpx.AsyncBaseTranspor
         if caller == "admin":
             return await forward(request, path, auth=policy.admin_key)
 
-        decision = decide(caller, req)
+        body = None
+        if req.kind is Kind.MCP_BANK and request.method == "POST":
+            # The policy reads the tool calls, so the body is held, up to a limit.
+            try:
+                body = await _bounded_body(request, max_mcp_body)
+            except _BodyTooLargeError:
+                logger.info(
+                    "denied %s %s %s: body over %d bytes",
+                    caller.name,
+                    request.method,
+                    path,
+                    max_mcp_body,
+                )
+                return _error(413, f"an MCP request may be at most {max_mcp_body} bytes")
+        decision = decide(caller, req, body)
         if not decision.allowed:
             logger.info("denied %s %s %s: %s", caller.name, request.method, path, decision.reason)
             return _error(decision.status, decision.reason)
         if req.kind is Kind.BANK_LIST:
             return await bank_list(request, caller)
-        return await forward(request, path, auth=policy.admin_key)
+        return await forward(request, path, auth=policy.admin_key, body=body)
 
     routes = [Route("/{path:path}", handle, methods=METHODS)]
     return Starlette(routes=routes, lifespan=lifespan)
@@ -210,7 +257,12 @@ def _from_environment():
     )
     logging.basicConfig(level=logging.INFO)
     logger.info("bank-access gateway: %d client key(s)", len(policy.clients))
-    return create_app(policy, os.environ["HINDSIGHT_GATEWAY_UPSTREAM"])
+    limit = os.environ.get("HINDSIGHT_GATEWAY_MAX_MCP_BODY", "").strip()
+    return create_app(
+        policy,
+        os.environ["HINDSIGHT_GATEWAY_UPSTREAM"],
+        max_mcp_body=int(limit) if limit else MAX_MCP_BODY,
+    )
 
 
 def app_factory():
