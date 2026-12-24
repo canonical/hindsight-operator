@@ -198,6 +198,30 @@ def test_mcp_tools_follow_the_key(gateway, upstream):
     )
 
 
+def test_an_mcp_body_over_the_limit_is_refused_unread(upstream):
+    """FR-010: the gateway holds a bank's MCP body to read it, up to a limit."""
+    policy = load_policy(ADMIN, KEYS, json.dumps(ACCESS))
+    app = create_app(
+        policy, "http://api.test", transport=httpx.MockTransport(upstream), max_mcp_body=200
+    )
+    with TestClient(app) as client:
+        small = client.post("/mcp/alice-1/", headers=_as("k-alice"), json=_mcp("recall"))
+        assert small.status_code == 200
+        before = len(upstream.seen)
+        large = client.post("/mcp/alice-1/", headers=_as("k-alice"), content=b"x" * 201)
+        assert large.status_code == 413
+        assert "200 bytes" in large.json()["detail"]
+
+        def undeclared():
+            # Sent in chunks, without a Content-Length, so only counting can stop it.
+            for _ in range(20):
+                yield b"y" * 16
+
+        streamed = client.post("/mcp/alice-1/", headers=_as("k-alice"), content=undeclared())
+        assert streamed.status_code == 413
+        assert len(upstream.seen) == before
+
+
 def test_refusals_are_logged_without_the_key(gateway, caplog):
     """FR-017."""
     caplog.set_level(logging.INFO, logger="hindsight.gateway")

@@ -57,6 +57,7 @@ One Hindsight deployment often serves several client applications, such as agent
 - A client key that matches no pattern authenticates, lists no banks and is refused on every bank.
 - A client that creates a bank matching its read-write patterns sees it, and other clients do not.
 - An MCP request that batches several tool calls is refused if any call is refused, and an unreadable MCP request is refused.
+- A client key's MCP request larger than 8 MiB is refused with 413 before the gateway reads past that size, because the gateway holds the body to read its tool calls.
 - A route that Hindsight adds in a later release is refused to client keys until the charm classifies it.
 - A key in `access-keys` with no entry in `bank-access` is ignored.
 
