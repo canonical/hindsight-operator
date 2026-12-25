@@ -789,3 +789,76 @@ def test_invalid_bank_access_blocks_and_starts_nothing(ctx, pg0_mount, kwargs, m
     assert out.unit_status.name == "blocked"
     assert message in out.unit_status.message
     assert API_SERVICE not in out.get_container(CONTAINER).plan.services
+
+
+# --- Member bank access (requirements/002) ------------------------------------
+
+
+def _member_state(pg0_mount, *, config=None, grants=None, access=""):
+    env_secret = testing.Secret(tracked_content={"tenant-api-key": "admin-key"})
+    keys_secret = testing.Secret(tracked_content={"alice": "k-alice"})
+    grants_secret = testing.Secret(tracked_content=grants or {"key": "k-grants"})
+    return _state(
+        containers={_container(pg0_mount)},
+        secrets={env_secret, keys_secret, grants_secret},
+        leader=True,
+        config={
+            "env-secret": env_secret.id,
+            "access-keys": keys_secret.id,
+            "bank-access": access,
+            "grants-key": grants_secret.id,
+            "member-issuer": "https://login.example.com",
+            "member-audience": "hindsight",
+            **(config or {}),
+        },
+    )
+
+
+@pytest.mark.parametrize("access", ["", "alice: {banks: [alice-*]}"])
+def test_member_access_loads_the_extensions_and_the_grants_api(ctx, pg0_mount, access):
+    """FR-012, FR-018: with or without per-key access."""
+    out = ctx.run(ctx.on.config_changed(), _member_state(pg0_mount, access=access))
+
+    container = out.get_container(CONTAINER)
+    api = container.plan.services[API_SERVICE].environment
+    assert api["HINDSIGHT_API_TENANT_EXTENSION"] == "bank_access.extension:BankAccessTenant"
+    assert api["HINDSIGHT_API_HTTP_EXTENSION"] == "bank_access.grants_api:GrantsApi"
+    assert api["HINDSIGHT_API_HTTP_API_KEY"] == "admin-key"
+    assert api["HINDSIGHT_API_HTTP_GRANTS_KEY"] == "k-grants"
+    for slot in ("TENANT", "OPERATION_VALIDATOR"):
+        assert api[f"HINDSIGHT_API_{slot}_MEMBER_ISSUER"] == "https://login.example.com"
+        assert api[f"HINDSIGHT_API_{slot}_MEMBER_AUDIENCE"] == "hindsight"
+        assert api[f"HINDSIGHT_API_{slot}_GRANTS_KEY"] == "k-grants"
+    fs = container.get_filesystem(ctx)
+    for name in ("members.py", "grants.py", "grants_api.py"):
+        assert (fs / BANK_ACCESS_DIR.lstrip("/") / "bank_access" / name).exists()
+
+
+def test_without_member_access_there_is_no_grants_api(ctx, pg0_mount):
+    """FR-014."""
+    state = _member_state(
+        pg0_mount, config={"member-issuer": ""}, access="alice: {banks: [alice-*]}"
+    )
+    api = ctx.run(ctx.on.config_changed(), state).get_container(CONTAINER)
+    env = api.plan.services[API_SERVICE].environment
+    assert "HINDSIGHT_API_HTTP_EXTENSION" not in env
+    assert "HINDSIGHT_API_TENANT_MEMBER_ISSUER" not in env
+
+
+@pytest.mark.parametrize(
+    "kwargs,message",
+    [
+        ({"config": {"member-audience": ""}}, "member-audience is required"),
+        ({"config": {"member-issuer": "http://login.example.com"}}, "https URL"),
+        ({"grants": {"other": "x"}}, "grants-key secret with a `key`"),
+        ({"grants": {"key": "admin-key"}}, "grants key is the admin key"),
+        ({"grants": {"key": "k-alice"}, "access": "alice: {}"}, "the grants key"),
+    ],
+)
+def test_invalid_member_access_blocks_and_starts_nothing(ctx, pg0_mount, kwargs, message):
+    """FR-013."""
+    out = ctx.run(ctx.on.config_changed(), _member_state(pg0_mount, **kwargs))
+
+    assert out.unit_status.name == "blocked"
+    assert message in out.unit_status.message
+    assert API_SERVICE not in out.get_container(CONTAINER).plan.services

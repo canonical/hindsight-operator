@@ -21,6 +21,7 @@ from defaults import (
     BANK_ACCESS_TENANT,
     BANK_ACCESS_VALIDATOR,
     CONTROL_PLANE_PORT,
+    GRANTS_API,
 )
 
 TENANT_API_KEY = "HINDSIGHT_API_TENANT_API_KEY"
@@ -187,13 +188,16 @@ def bank_access_environment(
     access_json: str,
     code_digest: str,
     python_path: str = "",
+    member: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """API settings that load the per-key bank access extensions.
+    """API settings that load the bank access extensions.
 
     Hindsight gives each extension the ``HINDSIGHT_API_<SLOT>_*`` settings, so
     the tenant and validator extensions each get the admin key, the client keys
-    and the bank patterns. ``code_digest`` identifies the extension's code, so
-    Pebble restarts the API when a charm upgrade brings new code.
+    and the bank patterns. ``member`` holds ``grants_key``, ``member_issuer``
+    and ``member_audience`` when member access is on, which also loads the
+    grants API. ``code_digest`` identifies the extension's code, so Pebble
+    restarts the API when a charm upgrade brings new code.
     """
     keys_json = json.dumps(dict(keys), sort_keys=True)
     env = {
@@ -206,4 +210,10 @@ def bank_access_environment(
         env[f"HINDSIGHT_API_{slot}_API_KEY"] = admin_key
         env[f"HINDSIGHT_API_{slot}_CLIENT_KEYS"] = keys_json
         env[f"HINDSIGHT_API_{slot}_BANK_ACCESS"] = access_json
+        for name, value in (member or {}).items():
+            env[f"HINDSIGHT_API_{slot}_{name.upper()}"] = value
+    if member:
+        env["HINDSIGHT_API_HTTP_EXTENSION"] = GRANTS_API
+        env["HINDSIGHT_API_HTTP_API_KEY"] = admin_key
+        env["HINDSIGHT_API_HTTP_GRANTS_KEY"] = member["grants_key"]
     return env

@@ -145,8 +145,16 @@ def test_each_key_is_identified():
         (KEYS, "false", "must map client names"),
         (KEYS, "0", "must map client names"),
         ({}, json.dumps({"alice": {}}), "no key for this client"),
-        ({"alice": ADMIN_KEY}, json.dumps({"alice": {}}), "admin key or another client's"),
-        ({"a": "k", "b": "k"}, json.dumps({"a": {}, "b": {}}), "admin key or another client's"),
+        (
+            {"alice": ADMIN_KEY},
+            json.dumps({"alice": {}}),
+            "the admin key, the grants key or another client's",
+        ),
+        (
+            {"a": "k", "b": "k"},
+            json.dumps({"a": {}, "b": {}}),
+            "the admin key, the grants key or another client's",
+        ),
     ],
 )
 def test_an_invalid_policy_names_the_problem(keys, access, message):

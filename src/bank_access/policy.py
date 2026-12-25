@@ -21,6 +21,14 @@ from dataclasses import dataclass, field
 # may take this name.
 ADMIN = "admin"
 
+# The tenant id of a request made with the grants key (requirements/002), which
+# reaches only the grants API. It holds a ``:``, which no client name may.
+GRANTS = ":grants"
+
+# The tenant id prefixes of a member, by email, and of an application, by client ID.
+MEMBER = "member:"
+APPLICATION = "app:"
+
 _CLIENT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
@@ -54,9 +62,10 @@ class Policy:
 
     admin_key: str
     clients: tuple[Client, ...] = field(default_factory=tuple)
+    grants_key: str = ""
 
     def identify(self, token: str | None) -> Client | str | None:
-        """Return :data:`ADMIN`, the matching :class:`Client`, or None.
+        """Return :data:`ADMIN`, :data:`GRANTS`, the matching :class:`Client`, or None.
 
         Every key is compared in constant time, so timing does not reveal
         which key a guess is close to.
@@ -66,6 +75,8 @@ class Policy:
         found: Client | str | None = None
         if hmac.compare_digest(token.encode(), self.admin_key.encode()):
             found = ADMIN
+        if self.grants_key and hmac.compare_digest(token.encode(), self.grants_key.encode()):
+            found = found or GRANTS
         for client in self.clients:
             if hmac.compare_digest(token.encode(), client.key.encode()) and found is None:
                 found = client
@@ -75,12 +86,15 @@ class Policy:
         return next((c for c in self.clients if c.name == name), None)
 
 
-def load_policy(admin_key: str, keys: Mapping[str, str], access: str) -> Policy:
+def load_policy(
+    admin_key: str, keys: Mapping[str, str], access: str, grants_key: str = ""
+) -> Policy:
     """Build a policy from the admin key, the client keys and the bank-access mapping.
 
     ``keys`` maps client names to API keys (the ``access-keys`` secret).
     ``access`` maps client names to ``{"banks": [...], "read-banks": [...]}``,
     as JSON; the charm converts the operator's YAML before passing it.
+    ``grants_key`` is the key of the grants API, when member access is on.
     """
     if not admin_key:
         raise PolicyError("an admin key (tenant-api-key) is required")
@@ -92,6 +106,10 @@ def load_policy(admin_key: str, keys: Mapping[str, str], access: str) -> Policy:
         raise PolicyError("bank-access must map client names to their banks")
     clients = []
     seen_keys = {admin_key}
+    if grants_key:
+        if grants_key == admin_key:
+            raise PolicyError("the grants key is the admin key")
+        seen_keys.add(grants_key)
     for name, rules in mapping.items():
         if not isinstance(name, str) or not _CLIENT_NAME.match(name) or name == ADMIN:
             raise PolicyError(f"invalid client name {name!r}")
@@ -108,7 +126,17 @@ def load_policy(admin_key: str, keys: Mapping[str, str], access: str) -> Policy:
         if not key:
             raise PolicyError(f"{name}: no key for this client in access-keys")
         if key in seen_keys:
-            raise PolicyError(f"{name}: its key is the admin key or another client's")
+            raise PolicyError(
+                f"{name}: its key is the admin key, the grants key or another client's"
+            )
         seen_keys.add(key)
         clients.append(Client(name, key, tuple(banks), tuple(read_banks)))
-    return Policy(admin_key=admin_key, clients=tuple(clients))
+    return Policy(admin_key=admin_key, clients=tuple(clients), grants_key=grants_key)
+
+
+def check_member_access(issuer: str, audience: str) -> None:
+    """Raise :class:`PolicyError` unless the issuer and audience can verify tokens."""
+    if not issuer.startswith("https://") or len(issuer) <= len("https://"):
+        raise PolicyError("member-issuer must be an https URL")
+    if not audience:
+        raise PolicyError("member-audience is required with member-issuer")

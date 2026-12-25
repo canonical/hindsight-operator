@@ -56,6 +56,10 @@ BANK_ACCESS_FILES = (
     "bank_access/__init__.py",
     "bank_access/policy.py",
     "bank_access/extension.py",
+    "bank_access/members.py",
+    "bank_access/grants.py",
+    "bank_access/grants_api.py",
 )
 BANK_ACCESS_TENANT = "bank_access.extension:BankAccessTenant"
 BANK_ACCESS_VALIDATOR = "bank_access.extension:BankAccessValidator"
+GRANTS_API = "bank_access.grants_api:GrantsApi"

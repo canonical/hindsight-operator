@@ -182,6 +182,28 @@ config:
         A Juju user secret mapping each client name in `bank-access` to its
         API key, for example `medic-agent=<random key>`. Clients send it as
         `Authorization: Bearer <key>`.
+    member-issuer:
+      type: string
+      default: ""
+      description: >
+        The https URL of the OpenID Connect issuer whose tokens members and
+        applications send, for example `https://login.example.com`. When set,
+        a member reaches the banks granted to their verified email, and an
+        application the banks granted to its client ID, through the grants API
+        under `/ext/admin/banks/`. Needs `member-audience`, `grants-key` and
+        the admin key (`tenant-api-key` in `env-secret`). Leave empty to turn
+        member access off. Grants are kept.
+    member-audience:
+      type: string
+      default: ""
+      description: >
+        The audience members' and applications' tokens must be issued for.
+    grants-key:
+      type: secret
+      description: >
+        A Juju user secret whose `key` the grants API accepts, as
+        `Authorization: Bearer <key>`. A provisioning system holds it. It
+        reaches the grants API and nothing else.
     env-secret:
       type: secret
       description: >

@@ -275,8 +275,9 @@ class HindsightCharm(ops.CharmBase):
             proxy_env=hindsight_env.proxy_environment(os.environ),
         )
         bank_access = str(self.config.get("bank-access") or "").strip()
-        if bank_access:
-            api_env.update(self._bank_access_environment(bank_access, api_env))
+        member_issuer = str(self.config.get("member-issuer") or "").strip()
+        if bank_access or member_issuer:
+            api_env.update(self._bank_access_environment(bank_access, member_issuer, api_env))
 
         embedded = hindsight_env.uses_embedded_database(api_env)
         scale_out = False
@@ -318,13 +319,14 @@ class HindsightCharm(ops.CharmBase):
             control_plane_enabled=bool(self.config["control-plane-enabled"]),
             embedded_database=embedded,
             embedded_scale_out=scale_out,
-            bank_access=bool(bank_access),
+            bank_access=bool(bank_access or member_issuer),
         )
 
     def _bank_access_environment(
-        self, bank_access: str, api_env: dict[str, str]
+        self, bank_access: str, member_issuer: str, api_env: dict[str, str]
     ) -> dict[str, str]:
-        """Validate the per-key bank access settings; raise StatusError if invalid."""
+        """Validate the bank access settings, or raise StatusError (001 FR-013, 002 FR-013)."""
+        option = "bank-access" if bank_access else "member-issuer"
         try:
             access = yaml.safe_load(bank_access)
         except yaml.YAMLError as exc:
@@ -334,7 +336,7 @@ class HindsightCharm(ops.CharmBase):
         admin_key = api_env.get(hindsight_env.TENANT_API_KEY, "")
         if not admin_key:
             raise StatusError(
-                ops.BlockedStatus("bank-access needs tenant-api-key in env-secret (the admin key)")
+                ops.BlockedStatus(f"{option} needs tenant-api-key in env-secret (the admin key)")
             )
         keys = self._read_secret("access-keys")
         try:
@@ -344,13 +346,39 @@ class HindsightCharm(ops.CharmBase):
             raise StatusError(
                 ops.BlockedStatus("bank-access: quote client names and bank patterns")
             ) from exc
+        member = self._member_access(member_issuer) if member_issuer else None
         try:
-            bank_access_policy.load_policy(admin_key, keys, access_json)
+            bank_access_policy.load_policy(
+                admin_key, keys, access_json, member["grants_key"] if member else ""
+            )
         except bank_access_policy.PolicyError as exc:
-            raise StatusError(ops.BlockedStatus(f"bank-access: {exc}")) from exc
+            raise StatusError(ops.BlockedStatus(f"{option}: {exc}")) from exc
         return hindsight_env.bank_access_environment(
-            admin_key, keys, access_json, _bank_access_digest(), api_env.get("PYTHONPATH", "")
+            admin_key,
+            keys,
+            access_json,
+            _bank_access_digest(),
+            api_env.get("PYTHONPATH", ""),
+            member,
         )
+
+    def _member_access(self, issuer: str) -> dict[str, str]:
+        """The member access settings, or raise StatusError (002 FR-012, FR-013)."""
+        audience = str(self.config.get("member-audience") or "").strip()
+        try:
+            bank_access_policy.check_member_access(issuer, audience)
+        except bank_access_policy.PolicyError as exc:
+            raise StatusError(ops.BlockedStatus(str(exc))) from exc
+        grants_key = self._read_secret("grants-key").get("key", "")
+        if not grants_key:
+            raise StatusError(
+                ops.BlockedStatus("member-issuer needs a grants-key secret with a `key`")
+            )
+        return {
+            "grants_key": grants_key,
+            "member_issuer": issuer,
+            "member_audience": audience,
+        }
 
     def _push_bank_access(self) -> None:
         """Put the extension's code, shipped with the charm, into the workload."""
