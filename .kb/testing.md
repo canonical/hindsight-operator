@@ -24,7 +24,7 @@ Run `tox -e lint,unit` before opening or updating a pull request. CI runs the sa
 
 ## Unit tests
 
-`tests/unit/` uses `ops.testing` (Scenario) for state transitions in `test_charm.py` and plain pytest for the pure functions in `test_hindsight_env.py`.
+`tests/unit/` uses `ops.testing` (Scenario) for state transitions in `test_charm.py` and plain pytest for the pure functions in `test_hindsight_env.py`. `test_member_access.py` signs tokens with a fake issuer, and serves the grants API through FastAPI's test client.
 
 ```bash
 tox -e format,lint,unit
@@ -42,6 +42,7 @@ uv run --group lint ruff check src tests
 - `test_proxy.py`: LLM traffic follows the model's proxy settings, using a fake key. Nothing leaves the pod.
 - `test_bank_access.py`: per-key bank access on a live unit: isolation, read-only keys, knowledge banks, aliases, MCP, every bank route of the pinned image refused to a key without access, and turning the feature off.
 - `test_bank_access_scenarios.py`: per-key bank access as a story of two agents and an auditor storing and recalling real memories.
+- `test_member_access.py`: member bank access on a live unit. `member_issuer.py` runs as a Pebble service in the workload container, serving discovery and keys on https://localhost:8443 with a self-signed certificate that `extra-env` names in `SSL_CERT_FILE`, and mints the tests' tokens. The grants API is driven as the agent provisioner drives it.
 - `test_published.py`: deploys a Charmhub release. Skipped unless `CHARM_CHANNEL` is set. `EXPECTED_CHARM_REVISION` pins the revision.
 
 Environment variables: `JUJU_CONTROLLER` (required), `CHARM_PATH`, `HINDSIGHT_IMAGE`, `KEEP_MODELS=1`.
@@ -56,4 +57,4 @@ The supported local setup is a throwaway LXD VM with its own MicroK8s controller
 
 ## CI
 
-`.github/workflows/ci.yaml` runs lint and unit tests, packs the charm on amd64 and arm64, and runs `test_embedded.py`, `test_proxy.py`, `test_bank_access.py` and `test_bank_access_scenarios.py` on a MicroK8s controller that `.github/actions/setup-k8s` bootstraps on each runner. The `spread` job runs `charmcraft test` on an amd64 runner, which packs the charm and, with `CI` set, runs the suite on the runner itself. `test_postgresql.py` is not run in CI.
+`.github/workflows/ci.yaml` runs lint and unit tests, packs the charm on amd64 and arm64, and runs `test_embedded.py`, `test_proxy.py`, `test_bank_access.py`, `test_bank_access_scenarios.py` and `test_member_access.py` on a MicroK8s controller that `.github/actions/setup-k8s` bootstraps on each runner. The `spread` job runs `charmcraft test` on an amd64 runner, which packs the charm and, with `CI` set, runs the suite on the runner itself. `test_postgresql.py` is not run in CI.

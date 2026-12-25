@@ -18,6 +18,10 @@ lint = [
 unit = [
     "pytest",
     "ops[testing] ~= 3.0",
+    # The member access extensions run in the Hindsight image, which has these.
+    "pyjwt[crypto]",
+    "fastapi",
+    "httpx",
 ]
 integration = [
     "pytest",
