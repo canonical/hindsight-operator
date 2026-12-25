@@ -78,18 +78,19 @@ def test_each_key_sees_only_its_banks(juju: jubilant.Juju):
 
 
 @pytest.mark.parametrize(
-    "method,path",
+    "method,path,body",
     [
-        ("POST", "/v1/default/banks/bob-notes/memories/recall"),
-        ("POST", "/v1/default/banks/bob-notes/memories"),
-        ("GET", "/v1/default/banks/bob-notes/documents"),
-        ("POST", "/v1/default/banks/bob-notes/document-transfer/export"),
-        ("DELETE", "/v1/default/banks/bob-notes"),
-        ("GET", "/v1/default/banks/private/memories"),
+        ("POST", "/v1/default/banks/bob-notes/memories/recall", {"query": "x"}),
+        ("POST", "/v1/default/banks/bob-notes/memories", {"items": [{"content": "x"}]}),
+        ("GET", "/v1/default/banks/bob-notes/documents", None),
+        ("POST", "/v1/default/banks/bob-notes/transfer/export", {}),
+        ("DELETE", "/v1/default/banks/bob-notes", None),
+        ("GET", "/v1/default/banks/private/memories/list", None),
     ],
 )
-def test_other_tenants_banks_are_refused(juju: jubilant.Juju, method, path):
-    response = http(juju, UNIT, method, path, {"query": "x"}, token=KEYS["alice"])
+def test_other_tenants_banks_are_refused(juju: jubilant.Juju, method, path, body):
+    """FR-004, FR-005. Each body is valid, since Hindsight checks the body before access."""
+    response = http(juju, UNIT, method, path, body, token=KEYS["alice"])
     assert response.status == 403, response.body
 
 
