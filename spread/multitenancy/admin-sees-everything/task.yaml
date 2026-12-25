@@ -1,0 +1,17 @@
+summary: The admin key sees and manages every bank that no tenant may reach
+
+execute: |
+  . "${PROJECT_PATH}/spread/lib/hindsight.sh"
+  load_state
+
+  for bank in alice-notes bob-notes shared private; do
+    banks_of admin | grep -qw "${bank}"
+  done
+  echo "ok: admin lists every bank"
+  expect 200 recall admin private "anything"
+  expect 200 retain admin private "Only the admin can see this."
+
+  # The bank no tenant's patterns name is the admin's alone.
+  expect 403 recall alice private "anything"
+  expect 403 retain bob private "Bob was here."
+  expect 403 as auditor DELETE /v1/default/banks/private

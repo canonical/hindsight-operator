@@ -1,0 +1,40 @@
+summary: MCP clients are offered and allowed only what their keys allow
+
+execute: |
+  . "${PROJECT_PATH}/spread/lib/hindsight.sh"
+  load_state
+  has() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
+
+  # On its own bank, a tenant is offered read and write tools.
+  tools=$(mcp_tools alice /mcp/alice-notes/)
+  has "${tools}" recall && has "${tools}" retain || { echo "FAIL: alice on alice-notes got: ${tools}"; exit 1; }
+  echo "ok: alice is offered recall and retain on alice-notes"
+
+  # On a read-only bank, only read tools.
+  tools=$(mcp_tools alice /mcp/shared/)
+  has "${tools}" recall && ! has "${tools}" retain || { echo "FAIL: alice on shared got: ${tools}"; exit 1; }
+  echo "ok: alice is offered recall but not retain on shared"
+
+  # On another tenant's bank, nothing, and a write is refused.
+  tools=$(mcp_tools alice /mcp/bob-notes/)
+  [ -z "${tools}" ] || { echo "FAIL: alice on bob-notes got: ${tools}"; exit 1; }
+  echo "ok: alice is offered no tools on bob-notes"
+  # mcp_tools ran in a subshell, so open a session here for the call.
+  mcp_open alice /mcp/bob-notes/
+  mcp_send alice /mcp/bob-notes/ '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"retain","arguments":{"content":"x"}}}'
+  echo "${BODY}" | jq -e '.result.isError == true' >/dev/null || { echo "FAIL: retain on bob-notes: ${BODY}"; exit 1; }
+  echo "ok: alice cannot retain into bob-notes over MCP"
+
+  # The multi-bank /mcp/ offers the tools of Hindsight's default bank, which
+  # no tenant may read, so Alice is offered nothing there.
+  tools=$(mcp_tools alice /mcp/)
+  [ -z "${tools}" ] || { echo "FAIL: alice on /mcp/ got: ${tools}"; exit 1; }
+  echo "ok: alice is offered no tools on /mcp/"
+  tools=$(mcp_tools admin /mcp/)
+  has "${tools}" retain || { echo "FAIL: admin on /mcp/ got: ${tools}"; exit 1; }
+  echo "ok: the admin is offered retain on /mcp/"
+
+  # The admin is offered everything on every bank.
+  tools=$(mcp_tools admin /mcp/bob-notes/)
+  has "${tools}" retain || { echo "FAIL: admin on bob-notes got: ${tools}"; exit 1; }
+  echo "ok: the admin is offered retain on bob-notes"
