@@ -47,3 +47,15 @@ SERVICE_PATH = "/app/api/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr
 
 # The volume holding the embedded database; optional with an external one.
 DATA_STORAGE = "data"
+
+# Per-key bank access: a package the charm pushes into the workload, whose
+# classes Hindsight loads as its tenant and operation-validator extensions
+# (requirements/001-per-key-bank-access).
+BANK_ACCESS_DIR = f"{WORKLOAD_HOME}/.hindsight-extensions"
+BANK_ACCESS_FILES = (
+    "bank_access/__init__.py",
+    "bank_access/policy.py",
+    "bank_access/extension.py",
+)
+BANK_ACCESS_TENANT = "bank_access.extension:BankAccessTenant"
+BANK_ACCESS_VALIDATOR = "bank_access.extension:BankAccessValidator"
