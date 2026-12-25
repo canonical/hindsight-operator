@@ -73,9 +73,9 @@ allocate_lxdvm() {
 
     VM_NAME="${VM_NAME:-spread-${name}-${RANDOM}}"
     # Hindsight, MicroK8s and Juju need more than the template default.
-    DISK="${DISK:-60}"
-    CPU="${CPU:-4}"
-    MEM="${MEM:-16}"
+    DISK="${DISK:-80}"
+    CPU="${CPU:-8}"
+    MEM="${MEM:-24}"
 
     lxc launch --vm \
         "${image}" \

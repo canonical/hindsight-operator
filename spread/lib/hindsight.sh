@@ -77,7 +77,7 @@ as() {
     case "${who}" in
         admin) key="${ADMIN_KEY}" ;;
         nobody) key="" ;;
-        *) key="${KEYS[$who]}" ;;
+        *) key="${KEYS[$who]:?unknown client: $who}" ;;
     esac
     local args=(-sS --path-as-is -o /tmp/hindsight-body -w '%{http_code}' -X "${method}"
         -H 'Content-Type: application/json'
@@ -97,7 +97,7 @@ expect() {
         echo "FAIL: '$*' returned ${STATUS}, expected ${want}: ${BODY}"
         exit 1
     fi
-    echo "ok: ${*:2} -> ${STATUS}"
+    echo "ok: $* -> ${STATUS}"
 }
 
 # banks_of <who>: the bank ids a key sees, sorted and space-separated.
@@ -120,7 +120,7 @@ recall() {  # recall <who> <bank> <query>
 # STATUS and BODY to the JSON-RPC answer, taken from the event stream.
 mcp_open() {
     local who=$1 path=$2 key
-    case "${who}" in admin) key="${ADMIN_KEY}" ;; *) key="${KEYS[$who]}" ;; esac
+    case "${who}" in admin) key="${ADMIN_KEY}" ;; *) key="${KEYS[$who]:?unknown client: $who}" ;; esac
     MCP_SESSION=$(curl -sS -D - -o /dev/null -X POST "${HINDSIGHT}${path}" \
         -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
         -H "Authorization: Bearer ${key}" \
@@ -131,7 +131,7 @@ mcp_open() {
 
 mcp_send() {
     local who=$1 path=$2 body=$3 key
-    case "${who}" in admin) key="${ADMIN_KEY}" ;; *) key="${KEYS[$who]}" ;; esac
+    case "${who}" in admin) key="${ADMIN_KEY}" ;; *) key="${KEYS[$who]:?unknown client: $who}" ;; esac
     STATUS=$(curl -sS -o /tmp/hindsight-mcp -w '%{http_code}' -X POST "${HINDSIGHT}${path}" \
         -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
         -H "Authorization: Bearer ${key}" -H "Mcp-Session-Id: ${MCP_SESSION}" --data "${body}")

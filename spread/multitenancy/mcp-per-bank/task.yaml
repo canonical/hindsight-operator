@@ -25,6 +25,15 @@ execute: |
   echo "${BODY}" | jq -e '.result.isError == true' >/dev/null || { echo "FAIL: retain on bob-notes: ${BODY}"; exit 1; }
   echo "ok: alice cannot retain into bob-notes over MCP"
 
+  # The multi-bank /mcp/ offers the tools of Hindsight's default bank, which
+  # no tenant may read, so Alice is offered nothing there.
+  tools=$(mcp_tools alice /mcp/)
+  [ -z "${tools}" ] || { echo "FAIL: alice on /mcp/ got: ${tools}"; exit 1; }
+  echo "ok: alice is offered no tools on /mcp/"
+  tools=$(mcp_tools admin /mcp/)
+  has "${tools}" retain || { echo "FAIL: admin on /mcp/ got: ${tools}"; exit 1; }
+  echo "ok: the admin is offered retain on /mcp/"
+
   # The admin is offered everything on every bank.
   tools=$(mcp_tools admin /mcp/bob-notes/)
   has "${tools}" retain || { echo "FAIL: admin on bob-notes got: ${tools}"; exit 1; }

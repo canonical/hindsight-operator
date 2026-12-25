@@ -90,7 +90,7 @@ jobs:
           charmcraft test -v
 
   publish:
-    needs: [lint-unit, integration]
+    needs: [lint-unit, integration, spread]
     # main publishes to latest/edge. Any ref can publish to a Charmhub branch
     # on request; pull requests never publish, so forks can't reach the token.
     if: >-

@@ -1,5 +1,12 @@
 summary: Knowledge banks follow the same patterns as memory banks
 
+restore: |
+  . "${PROJECT_PATH}/spread/lib/hindsight.sh"
+  load_state
+  as admin PATCH /v1/default/banks/alice-notes/config '{"updates":{"knowledge_banks":[]}}'
+  as admin DELETE /v1/default/knowledge-banks/alice-kb
+  as admin DELETE /v1/default/knowledge-banks/bob-kb
+
 execute: |
   . "${PROJECT_PATH}/spread/lib/hindsight.sh"
   load_state
@@ -8,10 +15,16 @@ execute: |
   expect 403 as alice POST /v1/default/knowledge-banks '{"bank_id":"bob-kb"}'
   expect 200 as admin POST /v1/default/knowledge-banks '{"bank_id":"bob-kb"}'
 
-  as bob GET /v1/default/knowledge-banks
-  echo "${BODY}" | jq -e '[.knowledge_banks[]?.bank_id, .banks[]?.bank_id] | index("alice-kb") == null' >/dev/null \
-    || { echo "FAIL: bob lists alice-kb: ${BODY}"; exit 1; }
-  echo "ok: bob does not list alice-kb"
+  expect 200 as bob GET /v1/default/knowledge-banks
+  listed=$(echo "${BODY}" | jq -r '[.knowledge_banks[]?.bank_id, .banks[]?.bank_id] | sort | join(" ")')
+  case " ${listed} " in
+    *" bob-kb "*) ;;
+    *) echo "FAIL: bob does not list bob-kb: ${BODY}"; exit 1 ;;
+  esac
+  case " ${listed} " in
+    *" alice-kb "*) echo "FAIL: bob lists alice-kb: ${BODY}"; exit 1 ;;
+  esac
+  echo "ok: bob lists bob-kb and not alice-kb"
   expect 403 as bob POST /v1/default/knowledge-banks/alice-kb/search '{"query":"x"}'
 
   # Alice may link Bob's knowledge bank to her own bank, a change to her own

@@ -1,5 +1,10 @@
 summary: Aliases, clones and bank names cannot reach another tenant's bank
 
+restore: |
+  . "${PROJECT_PATH}/spread/lib/hindsight.sh"
+  load_state
+  as admin DELETE /v1/default/banks/alice-notes/aliases/bob-alias
+
 execute: |
   . "${PROJECT_PATH}/spread/lib/hindsight.sh"
   load_state
