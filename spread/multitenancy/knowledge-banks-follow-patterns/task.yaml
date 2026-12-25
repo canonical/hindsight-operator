@@ -14,6 +14,7 @@ execute: |
   echo "ok: bob does not list alice-kb"
   expect 403 as bob POST /v1/default/knowledge-banks/alice-kb/search '{"query":"x"}'
 
-  # Linking another tenant's knowledge bank gives nothing: reflect skips it.
+  # Alice may link Bob's knowledge bank to her own bank, a change to her own
+  # bank's config. Reflect then skips it, which needs an LLM to show; the
+  # unit's Hindsight runs without one here.
   expect 200 as alice PATCH /v1/default/banks/alice-notes/config '{"updates":{"knowledge_banks":["bob-kb"]}}'
-  expect 200 as alice POST /v1/default/banks/alice-notes/reflect '{"query":"what is in bob-kb?"}'

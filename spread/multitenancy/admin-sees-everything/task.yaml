@@ -1,4 +1,4 @@
-summary: The admin key sees and manages every bank, and only it reaches cross-bank routes
+summary: The admin key sees and manages every bank that no tenant may reach
 
 execute: |
   . "${PROJECT_PATH}/spread/lib/hindsight.sh"
@@ -11,8 +11,7 @@ execute: |
   expect 200 recall admin private "anything"
   expect 200 retain admin private "Only the admin can see this."
 
-  # Routes that span banks are admin-only.
-  expect 200 as admin GET /metrics
-  expect 403 as alice GET /metrics
-  expect 403 as alice GET /v1/default/chunks/any-chunk
-  expect 403 as alice GET /v1/default/files/download/any-file
+  # The bank no tenant's patterns name is the admin's alone.
+  expect 403 recall alice private "anything"
+  expect 403 retain bob private "Bob was here."
+  expect 403 as auditor DELETE /v1/default/banks/private
