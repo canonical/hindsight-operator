@@ -82,6 +82,8 @@ def test_tenant_api_key_from_secret_enforces_auth(juju: jubilant.Juju):
     juju.config(APP, {"env-secret": uri})
     wait_active(juju)
 
+    # Hindsight 1.4 returns 404 for recall on an absent bank.
+    assert http(juju, UNIT, "PUT", "/v1/default/banks/auth-it", {}, token="it-token").status == 200
     bank = "/v1/default/banks/auth-it/memories/recall"
     assert http(juju, UNIT, "POST", bank, {"query": "x"}).status == 401
     assert http(juju, UNIT, "POST", bank, {"query": "x"}, token="it-token").status == 200

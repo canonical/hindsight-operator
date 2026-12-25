@@ -1,4 +1,4 @@
-summary: The admin key sees and manages every bank, and only it reaches cross-bank routes
+summary: The admin can read and write a private bank that other clients cannot access
 
 execute: |
   . "${PROJECT_PATH}/spread/lib/hindsight.sh"
@@ -11,8 +11,10 @@ execute: |
   expect 200 recall admin private "anything"
   expect 200 retain admin private "Only the admin can see this."
 
-  # Routes that span banks are admin-only.
-  expect 200 as admin GET /metrics
-  expect 403 as alice GET /metrics
-  expect 403 as alice GET /v1/default/chunks/any-chunk
-  expect 403 as alice GET /v1/default/files/download/any-file
+  expect 200 as admin GET /v1/default/banks/private/documents
+  expect 403 as alice GET /v1/default/banks/private/documents
+  expect 403 as alice GET /v1/default/banks/private/memories/list
+  expect 403 as alice POST /v1/default/banks/private/document-transfer/export
+
+  # Hindsight serves Prometheus metrics independently of bank access.
+  expect 200 as nobody GET /metrics

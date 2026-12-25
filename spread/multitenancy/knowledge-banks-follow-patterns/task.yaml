@@ -8,12 +8,15 @@ execute: |
   expect 403 as alice POST /v1/default/knowledge-banks '{"bank_id":"bob-kb"}'
   expect 200 as admin POST /v1/default/knowledge-banks '{"bank_id":"bob-kb"}'
 
-  as bob GET /v1/default/knowledge-banks
+  expect 200 as bob GET /v1/default/knowledge-banks
   echo "${BODY}" | jq -e '[.knowledge_banks[]?.bank_id, .banks[]?.bank_id] | index("alice-kb") == null' >/dev/null \
     || { echo "FAIL: bob lists alice-kb: ${BODY}"; exit 1; }
   echo "ok: bob does not list alice-kb"
   expect 403 as bob POST /v1/default/knowledge-banks/alice-kb/search '{"query":"x"}'
 
-  # Linking another tenant's knowledge bank gives nothing: reflect skips it.
+  # Linking a bank does not grant read access. This deployment has no LLM.
   expect 200 as alice PATCH /v1/default/banks/alice-notes/config '{"updates":{"knowledge_banks":["bob-kb"]}}'
-  expect 200 as alice POST /v1/default/banks/alice-notes/reflect '{"query":"what is in bob-kb?"}'
+  expect 403 as alice GET /v1/default/knowledge-banks/bob-kb/documents
+  expect 403 as alice POST /v1/default/knowledge-banks/bob-kb/search '{"query":"x"}'
+  expect 400 as alice POST /v1/default/banks/alice-notes/reflect '{"query":"what is in bob-kb?"}'
+  echo "${BODY}" | jq -e '.detail | contains("Reflect requires an LLM provider")' >/dev/null
