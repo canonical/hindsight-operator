@@ -15,6 +15,7 @@ from charm import HindsightCharm
 from defaults import (
     API_READY_CHECK,
     API_SERVICE,
+    BANK_ACCESS_DIR,
     CONTAINER,
     CONTROL_PLANE_CHECK,
     CONTROL_PLANE_SERVICE,
@@ -673,3 +674,106 @@ def test_control_plane_without_ingress_still_runs_without_key(ctx, pg0_mount):
     container = out.get_container(CONTAINER)
     assert container.service_statuses[CONTROL_PLANE_SERVICE] == pebble.ServiceStatus.ACTIVE
     assert "control plane stopped" not in out.unit_status.message
+
+
+BANK_ACCESS = """
+alice:
+  banks: [alice-*]
+  read-banks: [shared]
+auditor:
+  read-banks: ["*"]
+"""
+
+
+def _bank_access_state(pg0_mount, *, env=None, keys=None, access=BANK_ACCESS):
+    env_secret = testing.Secret(tracked_content=env or {"tenant-api-key": "admin-key"})
+    keys_secret = testing.Secret(
+        tracked_content=keys or {"alice": "k-alice", "auditor": "k-auditor"}
+    )
+    return _state(
+        containers={_container(pg0_mount)},
+        secrets={env_secret, keys_secret},
+        leader=True,
+        config={
+            "env-secret": env_secret.id,
+            "access-keys": keys_secret.id,
+            "bank-access": access,
+        },
+    )
+
+
+def test_bank_access_loads_the_extensions_into_the_api(ctx, pg0_mount):
+    """FR-012, FR-016: Hindsight itself checks every client request."""
+    out = ctx.run(ctx.on.config_changed(), _bank_access_state(pg0_mount))
+
+    container = out.get_container(CONTAINER)
+    api = container.plan.services[API_SERVICE].environment
+    # The API keeps its public port: there is nothing in front of it.
+    assert (api["HINDSIGHT_API_HOST"], api["HINDSIGHT_API_PORT"]) == ("0.0.0.0", "8888")
+    assert api["PYTHONPATH"] == BANK_ACCESS_DIR
+    assert api["HINDSIGHT_API_TENANT_EXTENSION"] == "bank_access.extension:BankAccessTenant"
+    assert (
+        api["HINDSIGHT_API_OPERATION_VALIDATOR_EXTENSION"]
+        == "bank_access.extension:BankAccessValidator"
+    )
+    for slot in ("TENANT", "OPERATION_VALIDATOR"):
+        assert api[f"HINDSIGHT_API_{slot}_API_KEY"] == "admin-key"
+        assert json.loads(api[f"HINDSIGHT_API_{slot}_CLIENT_KEYS"]) == {
+            "alice": "k-alice",
+            "auditor": "k-auditor",
+        }
+        access = json.loads(api[f"HINDSIGHT_API_{slot}_BANK_ACCESS"])
+        assert access["alice"] == {"banks": ["alice-*"], "read-banks": ["shared"]}
+    # The extension's code, shipped with the charm, is in the workload.
+    fs = container.get_filesystem(ctx)
+    for name in ("__init__.py", "policy.py", "extension.py"):
+        path = fs / BANK_ACCESS_DIR.lstrip("/") / "bank_access" / name
+        assert path.read_text().startswith("# Copyright")
+    assert {p.port for p in out.opened_ports} == {8888, 9999}
+
+
+def test_new_extension_code_restarts_the_api(ctx, pg0_mount, monkeypatch):
+    """New extension code in an upgrade changes the API's plan, so replan restarts it."""
+    first = ctx.run(ctx.on.config_changed(), _bank_access_state(pg0_mount))
+    before = first.get_container(CONTAINER).plan.services[API_SERVICE].environment
+    monkeypatch.setattr(charm_module, "_bank_access_digest", lambda: "new-code")
+
+    second = ctx.run(ctx.on.upgrade_charm(), first)
+
+    after = second.get_container(CONTAINER).plan.services[API_SERVICE].environment
+    assert (
+        after["HINDSIGHT_BANK_ACCESS_CODE"] == "new-code" != before["HINDSIGHT_BANK_ACCESS_CODE"]
+    )
+
+
+def test_without_bank_access_only_the_admin_key_is_accepted(ctx, pg0_mount):
+    """FR-014."""
+    out = ctx.run(ctx.on.config_changed(), _bank_access_state(pg0_mount, access=""))
+
+    api = out.get_container(CONTAINER).plan.services[API_SERVICE].environment
+    assert api["HINDSIGHT_API_TENANT_EXTENSION"] == (
+        "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
+    )
+    assert "HINDSIGHT_API_OPERATION_VALIDATOR_EXTENSION" not in api
+    assert "HINDSIGHT_API_TENANT_CLIENT_KEYS" not in api
+
+
+@pytest.mark.parametrize(
+    "kwargs,message",
+    [
+        ({"access": "alice: [unclosed"}, "bank-access is not valid YAML"),
+        ({"env": {"llm-api-key": "x"}}, "bank-access needs tenant-api-key"),
+        ({"keys": {"alice": "k-alice"}}, "bank-access: auditor: no key"),
+        ({"keys": {"alice": "admin-key", "auditor": "k"}}, "admin key"),
+        ({"access": "alice: {writes: [x]}"}, "only 'banks' and 'read-banks'"),
+        ({"access": "alice: {banks: [2024-01-01]}"}, "quote client names and bank patterns"),
+        ({"access": "admin: {banks: [x]}", "keys": {"admin": "k"}}, "invalid client name"),
+    ],
+)
+def test_invalid_bank_access_blocks_and_starts_nothing(ctx, pg0_mount, kwargs, message):
+    """FR-013."""
+    out = ctx.run(ctx.on.config_changed(), _bank_access_state(pg0_mount, **kwargs))
+
+    assert out.unit_status.name == "blocked"
+    assert message in out.unit_status.message
+    assert API_SERVICE not in out.get_container(CONTAINER).plan.services

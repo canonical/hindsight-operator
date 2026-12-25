@@ -27,6 +27,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "ops" },
     { name = "pydantic" },
+    { name = "pyyaml" },
 ]
 
 [package.dev-dependencies]
@@ -47,6 +48,7 @@ unit = [
 requires-dist = [
     { name = "ops", specifier = "~=3.0" },
     { name = "pydantic", specifier = "~=2.0" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata.requires-dev]

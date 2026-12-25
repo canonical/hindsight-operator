@@ -9,11 +9,19 @@ straightforward to unit test.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from defaults import API_KEY_TENANT_EXTENSION, API_PORT, CONTROL_PLANE_PORT
+from defaults import (
+    API_KEY_TENANT_EXTENSION,
+    API_PORT,
+    BANK_ACCESS_DIR,
+    BANK_ACCESS_TENANT,
+    BANK_ACCESS_VALIDATOR,
+    CONTROL_PLANE_PORT,
+)
 
 TENANT_API_KEY = "HINDSIGHT_API_TENANT_API_KEY"
 TENANT_EXTENSION = "HINDSIGHT_API_TENANT_EXTENSION"
@@ -170,4 +178,28 @@ def control_plane_environment(api_env: Mapping[str, str], secret_content: Mappin
     env.update({k: v for k, v in secrets.items() if k.startswith("HINDSIGHT_CP_")})
     if api_env.get(TENANT_API_KEY):
         env["HINDSIGHT_CP_DATAPLANE_API_KEY"] = api_env[TENANT_API_KEY]
+    return env
+
+
+def bank_access_environment(
+    admin_key: str, keys: Mapping[str, str], access_json: str, code_digest: str
+) -> dict[str, str]:
+    """API settings that load the per-key bank access extensions.
+
+    Hindsight gives each extension the ``HINDSIGHT_API_<SLOT>_*`` settings, so
+    the tenant and validator extensions each get the admin key, the client keys
+    and the bank patterns. ``code_digest`` identifies the extension's code, so
+    Pebble restarts the API when a charm upgrade brings new code.
+    """
+    keys_json = json.dumps(dict(keys), sort_keys=True)
+    env = {
+        "PYTHONPATH": BANK_ACCESS_DIR,
+        TENANT_EXTENSION: BANK_ACCESS_TENANT,
+        "HINDSIGHT_API_OPERATION_VALIDATOR_EXTENSION": BANK_ACCESS_VALIDATOR,
+        "HINDSIGHT_BANK_ACCESS_CODE": code_digest,
+    }
+    for slot in ("TENANT", "OPERATION_VALIDATOR"):
+        env[f"HINDSIGHT_API_{slot}_API_KEY"] = admin_key
+        env[f"HINDSIGHT_API_{slot}_CLIENT_KEYS"] = keys_json
+        env[f"HINDSIGHT_API_{slot}_BANK_ACCESS"] = access_json
     return env

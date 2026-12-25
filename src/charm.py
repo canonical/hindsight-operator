@@ -21,23 +21,30 @@ unit has used the external database, and whether preparing pg0 failed.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import secrets
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 
 import ops
+import yaml
 from charms.data_platform_libs.v0.data_interfaces import DatabaseRequires
 from charms.traefik_k8s.v2.ingress import IngressPerAppRequirer
 
 import hindsight_env
 import workload
+from bank_access import policy as bank_access_policy
 from defaults import (
     API_PORT,
     API_READY_CHECK,
     API_SERVICE,
+    BANK_ACCESS_DIR,
+    BANK_ACCESS_FILES,
     CONTAINER,
     CONTROL_PLANE_CHECK,
     CONTROL_PLANE_INGRESS_RELATION,
@@ -53,6 +60,16 @@ from defaults import (
 )
 
 logger = logging.getLogger(__name__)
+
+_SOURCE = Path(__file__).parent
+
+
+def _bank_access_digest() -> str:
+    """A digest of the extension's code, which changes when an upgrade brings new code."""
+    digest = hashlib.sha256()
+    for name in BANK_ACCESS_FILES:
+        digest.update((_SOURCE / name).read_bytes())
+    return digest.hexdigest()[:16]
 
 
 class StatusError(Exception):
@@ -74,6 +91,8 @@ class DesiredState:
     # Embedded mode with more than one planned unit: this unit keeps serving
     # because its pg0 volume already holds the memories, the others block.
     embedded_scale_out: bool = False
+    # Per-key bank access is configured, so the extension's code is pushed.
+    bank_access: bool = False
 
 
 class HindsightCharm(ops.CharmBase):
@@ -194,6 +213,8 @@ class HindsightCharm(ops.CharmBase):
                 hindsight_env.CP_ACCESS_KEY: self._control_plane_lockout_key(),
             }
             self._stop_services(CONTROL_PLANE_SERVICE)
+        if state.bank_access:
+            self._push_bank_access()
         layer = workload.build_layer(state.api_env, control_plane_env, run_control_plane)
         self.container.add_layer(CONTAINER, layer, combine=True)
         self.container.replan()
@@ -253,6 +274,9 @@ class HindsightCharm(ops.CharmBase):
             database=database,
             proxy_env=hindsight_env.proxy_environment(os.environ),
         )
+        bank_access = str(self.config.get("bank-access") or "").strip()
+        if bank_access:
+            api_env.update(self._bank_access_environment(bank_access, api_env))
 
         embedded = hindsight_env.uses_embedded_database(api_env)
         scale_out = False
@@ -294,7 +318,49 @@ class HindsightCharm(ops.CharmBase):
             control_plane_enabled=bool(self.config["control-plane-enabled"]),
             embedded_database=embedded,
             embedded_scale_out=scale_out,
+            bank_access=bool(bank_access),
         )
+
+    def _bank_access_environment(
+        self, bank_access: str, api_env: dict[str, str]
+    ) -> dict[str, str]:
+        """Validate the per-key bank access settings; raise StatusError if invalid."""
+        try:
+            access = yaml.safe_load(bank_access) or {}
+        except yaml.YAMLError as exc:
+            raise StatusError(ops.BlockedStatus("bank-access is not valid YAML")) from exc
+        admin_key = api_env.get(hindsight_env.TENANT_API_KEY, "")
+        if not admin_key:
+            raise StatusError(
+                ops.BlockedStatus("bank-access needs tenant-api-key in env-secret (the admin key)")
+            )
+        keys = self._read_secret("access-keys")
+        try:
+            access_json = json.dumps(access, sort_keys=True)
+        except (TypeError, ValueError) as exc:
+            # YAML reads unquoted values such as 2024-01-01 as dates.
+            raise StatusError(
+                ops.BlockedStatus("bank-access: quote client names and bank patterns")
+            ) from exc
+        try:
+            bank_access_policy.load_policy(admin_key, keys, access_json)
+        except bank_access_policy.PolicyError as exc:
+            raise StatusError(ops.BlockedStatus(f"bank-access: {exc}")) from exc
+        return hindsight_env.bank_access_environment(
+            admin_key, keys, access_json, _bank_access_digest()
+        )
+
+    def _push_bank_access(self) -> None:
+        """Put the extension's code, shipped with the charm, into the workload."""
+        for name in BANK_ACCESS_FILES:
+            self.container.push(
+                f"{BANK_ACCESS_DIR}/{name}",
+                (_SOURCE / name).read_text(),
+                make_dirs=True,
+                permissions=0o644,
+                user=WORKLOAD_USER,
+                group=WORKLOAD_GROUP,
+            )
 
     def _has_data_storage(self) -> bool:
         """Whether this unit has the `data` volume the embedded database needs."""
@@ -332,16 +398,20 @@ class HindsightCharm(ops.CharmBase):
         )
 
     def _secret_content(self) -> dict[str, str]:
-        secret_id = self.config.get("env-secret")
+        return self._read_secret("env-secret")
+
+    def _read_secret(self, option: str) -> dict[str, str]:
+        """Content of the user secret named by a secret-typed config option."""
+        secret_id = self.config.get(option)
         if not secret_id:
             return {}
         try:
             return self.model.get_secret(id=str(secret_id)).get_content(refresh=True)
         except (ops.SecretNotFoundError, ops.ModelError) as exc:
-            logger.warning("Could not read env-secret %s: %s", secret_id, exc)
+            logger.warning("Could not read %s %s: %s", option, secret_id, exc)
             raise StatusError(
                 ops.BlockedStatus(
-                    f"cannot read env-secret: run `juju grant-secret <secret> {self.app.name}`"
+                    f"cannot read {option}: run `juju grant-secret <secret> {self.app.name}`"
                 )
             ) from exc
 
