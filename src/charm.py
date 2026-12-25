@@ -38,10 +38,13 @@ from charms.traefik_k8s.v2.ingress import IngressPerAppRequirer
 
 import hindsight_env
 import workload
+from bank_access import policy as bank_access_policy
 from defaults import (
     API_PORT,
     API_READY_CHECK,
     API_SERVICE,
+    BANK_ACCESS_DIR,
+    BANK_ACCESS_FILES,
     CONTAINER,
     CONTROL_PLANE_CHECK,
     CONTROL_PLANE_INGRESS_RELATION,
@@ -50,27 +53,22 @@ from defaults import (
     DATA_STORAGE,
     DATABASE_NAME,
     DATABASE_RELATION,
-    GATEWAY_DIR,
-    GATEWAY_FILES,
-    GATEWAY_SERVICE,
     INGRESS_RELATION,
     PG0_DATA_DIR,
     WORKLOAD_GROUP,
     WORKLOAD_USER,
 )
-from gateway import policy as gateway_policy
 
 logger = logging.getLogger(__name__)
 
+_SOURCE = Path(__file__).parent
 
-_GATEWAY_SOURCE = Path(__file__).parent / "gateway"
 
-
-def _gateway_digest() -> str:
-    """A digest of the gateway's code, which changes when an upgrade brings new code."""
+def _bank_access_digest() -> str:
+    """A digest of the extension's code, which changes when an upgrade brings new code."""
     digest = hashlib.sha256()
-    for name in GATEWAY_FILES:
-        digest.update((_GATEWAY_SOURCE / name).read_bytes())
+    for name in BANK_ACCESS_FILES:
+        digest.update((_SOURCE / name).read_bytes())
     return digest.hexdigest()[:16]
 
 
@@ -93,8 +91,8 @@ class DesiredState:
     # Embedded mode with more than one planned unit: this unit keeps serving
     # because its pg0 volume already holds the memories, the others block.
     embedded_scale_out: bool = False
-    # Environment for the bank-access gateway, or None when it is off.
-    gateway_env: dict[str, str] | None = None
+    # Per-key bank access is configured, so the extension's code is pushed.
+    bank_access: bool = False
 
 
 class HindsightCharm(ops.CharmBase):
@@ -215,18 +213,13 @@ class HindsightCharm(ops.CharmBase):
                 hindsight_env.CP_ACCESS_KEY: self._control_plane_lockout_key(),
             }
             self._stop_services(CONTROL_PLANE_SERVICE)
-        if state.gateway_env:
-            self._push_gateway()
-        layer = workload.build_layer(
-            state.api_env, control_plane_env, run_control_plane, state.gateway_env
-        )
+        if state.bank_access:
+            self._push_bank_access()
+        layer = workload.build_layer(state.api_env, control_plane_env, run_control_plane)
         self.container.add_layer(CONTAINER, layer, combine=True)
         self.container.replan()
         if not run_control_plane:
             self._stop_services(CONTROL_PLANE_SERVICE)
-        if not state.gateway_env:
-            # Pebble's replan restarts changed services even when disabled.
-            self._stop_services(GATEWAY_SERVICE)
 
         ports = [API_PORT] + ([CONTROL_PLANE_PORT] if run_control_plane else [])
         self.unit.set_ports(*ports)
@@ -268,7 +261,6 @@ class HindsightCharm(ops.CharmBase):
         """Derive the workload configuration, or raise :class:`StatusError`."""
         secret_content = self._secret_content()
         database = self._database_credentials()
-        bank_access = str(self.config.get("bank-access") or "").strip()
 
         api_env = hindsight_env.api_environment(
             llm_provider=str(self.config["llm-provider"]),
@@ -281,9 +273,10 @@ class HindsightCharm(ops.CharmBase):
             secret_content=secret_content,
             database=database,
             proxy_env=hindsight_env.proxy_environment(os.environ),
-            behind_gateway=bool(bank_access),
         )
-        gateway_env = self._gateway_environment(bank_access, api_env) if bank_access else None
+        bank_access = str(self.config.get("bank-access") or "").strip()
+        if bank_access:
+            api_env.update(self._bank_access_environment(bank_access, api_env))
 
         embedded = hindsight_env.uses_embedded_database(api_env)
         scale_out = False
@@ -325,10 +318,12 @@ class HindsightCharm(ops.CharmBase):
             control_plane_enabled=bool(self.config["control-plane-enabled"]),
             embedded_database=embedded,
             embedded_scale_out=scale_out,
-            gateway_env=gateway_env,
+            bank_access=bool(bank_access),
         )
 
-    def _gateway_environment(self, bank_access: str, api_env: dict[str, str]) -> dict[str, str]:
+    def _bank_access_environment(
+        self, bank_access: str, api_env: dict[str, str]
+    ) -> dict[str, str]:
         """Validate the per-key bank access settings; raise StatusError if invalid."""
         try:
             access = yaml.safe_load(bank_access) or {}
@@ -348,10 +343,24 @@ class HindsightCharm(ops.CharmBase):
                 ops.BlockedStatus("bank-access: quote client names and bank patterns")
             ) from exc
         try:
-            gateway_policy.load_policy(admin_key, keys, access_json)
-        except gateway_policy.PolicyError as exc:
+            bank_access_policy.load_policy(admin_key, keys, access_json)
+        except bank_access_policy.PolicyError as exc:
             raise StatusError(ops.BlockedStatus(f"bank-access: {exc}")) from exc
-        return hindsight_env.gateway_environment(admin_key, keys, access_json, _gateway_digest())
+        return hindsight_env.bank_access_environment(
+            admin_key, keys, access_json, _bank_access_digest()
+        )
+
+    def _push_bank_access(self) -> None:
+        """Put the extension's code, shipped with the charm, into the workload."""
+        for name in BANK_ACCESS_FILES:
+            self.container.push(
+                f"{BANK_ACCESS_DIR}/{name}",
+                (_SOURCE / name).read_text(),
+                make_dirs=True,
+                permissions=0o644,
+                user=WORKLOAD_USER,
+                group=WORKLOAD_GROUP,
+            )
 
     def _has_data_storage(self) -> bool:
         """Whether this unit has the `data` volume the embedded database needs."""
@@ -441,31 +450,17 @@ class HindsightCharm(ops.CharmBase):
             ["chown", "-R", f"{WORKLOAD_USER}:{WORKLOAD_GROUP}", PG0_DATA_DIR]
         ).wait()
 
-    def _push_gateway(self) -> None:
-        """Put the gateway's code, shipped with the charm, into the workload."""
-        for name in GATEWAY_FILES:
-            self.container.push(
-                f"{GATEWAY_DIR}/{name}",
-                (_GATEWAY_SOURCE / name).read_text(),
-                make_dirs=True,
-                permissions=0o644,
-                user=WORKLOAD_USER,
-                group=WORKLOAD_GROUP,
-            )
-
     def _api_crash_looping(self) -> bool:
-        """Whether Pebble is restarting the API, or the gateway in front of it.
+        """Whether Pebble is restarting the API after it exited.
 
         ops has no enum member for Pebble's "backoff", so it passes the raw
         string through.
         """
-        services = self.container.get_services(API_SERVICE, GATEWAY_SERVICE)
-        for name, info in services.items():
-            if name == GATEWAY_SERVICE and info.startup != ops.pebble.ServiceStartup.ENABLED:
-                continue
-            if getattr(info.current, "value", info.current) in ("backoff", "error"):
-                return True
-        return False
+        info = self.container.get_services(API_SERVICE).get(API_SERVICE)
+        if info is None:
+            return False
+        current = getattr(info.current, "value", info.current)
+        return current in ("backoff", "error")
 
     def _stop_services(self, *names: str) -> None:
         services = self.container.get_services(*names)

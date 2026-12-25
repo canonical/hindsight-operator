@@ -18,9 +18,6 @@ lint = [
 unit = [
     "pytest",
     "ops[testing] ~= 3.0",
-    # The bank-access gateway runs in the Hindsight image, which provides these.
-    "starlette",
-    "httpx",
 ]
 integration = [
     "pytest",

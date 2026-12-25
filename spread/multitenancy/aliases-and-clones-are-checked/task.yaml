@@ -1,0 +1,18 @@
+summary: Aliases, clones and bank names cannot reach another tenant's bank
+
+execute: |
+  . "${PROJECT_PATH}/spread/lib/hindsight.sh"
+  load_state
+
+  # A clone into a bank outside the tenant's patterns is refused.
+  expect 403 as alice POST "/v1/default/banks/alice-notes/clone?target_bank_id=private-copy" '{}'
+
+  # An alias resolves to the bank it names, which is what gets checked:
+  # Bob's requests to Alice's alias are refused, not served from Alice's bank.
+  expect 201 as alice POST /v1/default/banks/alice-notes/aliases '{"alias":"bob-alias"}'
+  expect 403 recall bob bob-alias "project codename"
+  expect 200 recall alice bob-alias "project codename"
+
+  # Bank names match exactly and case-sensitively.
+  expect 403 recall alice Alice-notes "project codename"
+  expect 403 recall alice xalice-notes "project codename"

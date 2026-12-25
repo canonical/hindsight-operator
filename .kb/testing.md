@@ -40,9 +40,9 @@ uv run --group lint ruff check src tests
 - `test_embedded.py`: a single unit on pg0.
 - `test_postgresql.py`: `postgresql-k8s` with pgvector, with memory shared across units.
 - `test_proxy.py`: LLM traffic follows the model's proxy settings, using a fake key. Nothing leaves the pod.
-- `test_bank_access.py`: per-key bank access on a live unit: the gateway in front of the API, isolation, read-only keys, admin-only routes, raw-path traversal, MCP, and turning the feature off.
+- `test_bank_access.py`: per-key bank access on a live unit: isolation, read-only keys, session retries, knowledge banks, aliases, MCP, every bank route of the pinned image refused to a key without access, and turning the feature off.
 - `test_bank_access_scenarios.py`: per-key bank access as a story of two agents and an auditor storing and recalling real memories.
-- `test_published.py`: deploys a Charmhub release. Skipped unless `CHARM_CHANNEL` is set. `EXPECTED_CHARM_REVISION` pins the revision.
+- `test_published.py`: deploys a Charmhub release, including its API version, sessions and knowledge banks. Skipped unless `CHARM_CHANNEL` is set. `EXPECTED_CHARM_REVISION` pins the revision.
 
 Environment variables: `JUJU_CONTROLLER` (required), `CHARM_PATH`, `HINDSIGHT_IMAGE`, `KEEP_MODELS=1`.
 

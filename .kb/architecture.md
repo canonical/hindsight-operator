@@ -28,13 +28,13 @@ A unit that has served from the `database` relation never switches to the embedd
 The workload is the upstream `ghcr.io/vectorize-io/hindsight` image, pinned by `upstream-source` in `charmcraft.yaml`. `src/defaults.py` mirrors its container layout. Update both together when the image changes its paths, user or ports.
 
 
-## §6 - Per-key access is deny by default
+## §6 - Per-key access is checked inside Hindsight
 
-While `bank-access` is set, every request on the API's port passes the gateway in `src/gateway/`. A client key reaches only routes the gateway classifies as an operation on one bank the key may use. Add a route to the classification in `src/gateway/policy.py` only after checking what it does in the pinned Hindsight version. Never forward an unclassified route to a client key.
+While `bank-access` is set, Hindsight loads the extensions in `src/bank_access/` and asks them about every operation on a bank. Nothing in front of the API repeats the checks. Before changing the pinned image, check that its validator hooks still cover every bank route, as the integration tests do, and that `extension.py` still matches the hook signatures.
 
 ## §7 - One policy
 
-The charm validates `bank-access` with `src/gateway/policy.py`, the same module the gateway enforces. Do not parse or check the configuration a second way.
+The charm validates `bank-access` with `src/bank_access/policy.py`, the same module the extensions enforce. Do not parse or check the configuration a second way.
 
 
 # Concepts
@@ -45,7 +45,7 @@ The charm validates `bank-access` with `src/gateway/policy.py`, the same module 
 - `src/hindsight_env.py`: config, secret and relation data to environment variables for the API and Control Plane.
 - `src/workload.py`: the Pebble layer. Two services, `hindsight-api` and `hindsight-control-plane`, and their checks.
 - `src/defaults.py`: container paths, ports, service, check and relation names.
-- `src/gateway/`: the per-key bank-access gateway, shipped in the charm and pushed into the workload container. `policy.py` is pure: configuration parsing, key identification and request classification. `app.py` is the Starlette proxy.
+- `src/bank_access/`: per-key bank access, shipped in the charm and pushed into the workload container. `policy.py` is pure: configuration parsing, bank patterns and key identification. `extension.py` holds Hindsight's tenant and operation validator extensions.
 - `lib/charms/`: vendored charm libraries, `data_platform_libs.v0.data_interfaces` and `traefik_k8s.v2.ingress`. Update them with `charmcraft fetch-libs`, never by hand.
 
 ## Workload
@@ -75,10 +75,10 @@ The charm validates `bank-access` with `src/gateway/policy.py`, the same module 
 
 ## Per-key bank access
 
-- Off (`bank-access` empty): the API listens on `0.0.0.0:8888`. The `hindsight-gateway` Pebble service is defined but disabled, its command is `sleep infinity`, and the charm stops it after each replan. Pebble's replan starts a service whose definition changed even when it is disabled, so a disabled gateway with its real command would crash without its configuration and fail the replan, or hold port 8888.
-- On: the gateway listens on `0.0.0.0:8888` and the API on `127.0.0.1:8890`, so nothing outside the pod reaches the API directly. The gateway runs with uvicorn, Starlette and httpx from the image's `/app/api/.venv`, from code the charm pushes to `/home/hindsight/.hindsight-gateway`. The Control Plane keeps calling `localhost:8888` with the admin key.
-- The gateway authenticates `Authorization: Bearer`, comparing in constant time with the admin key and every client key. The admin key is forwarded unchanged. A client's allowed request is forwarded with the admin key, its own `Authorization`, `X-Api-Key` and `Cookie` removed. Bodies stream in both directions.
-- Requests are classified on the raw, percent-encoded path, which is forwarded unchanged, so the gateway and the API agree on the bank. Paths with `//`, `/./`, `/../`, or a bank segment decoding to `.`, `..`, or containing `/`, `\` or NUL are refused.
-- Hindsight 0.9.2's own per-bank hooks (`validate_bank_read`, `validate_bank_write`) are not called on document export, mental-model history, or imports into an existing bank. The gateway does not rely on them.
-- In Hindsight 0.9.2 a bank's MCP endpoint takes the bank only from its URL, and its tools take no bank argument. The gateway reads an MCP `POST` body to judge each `tools/call`.
-
+- Off (`bank-access` empty): a `tenant-api-key` turns on Hindsight's built-in `ApiKeyTenantExtension`, which accepts only the admin key.
+- On: the charm pushes `src/bank_access/` to `/home/hindsight/.hindsight-extensions`, puts that directory on the API's `PYTHONPATH`, and names `bank_access.extension:BankAccessTenant` in `HINDSIGHT_API_TENANT_EXTENSION` and `bank_access.extension:BankAccessValidator` in `HINDSIGHT_API_OPERATION_VALIDATOR_EXTENSION`. Hindsight passes each extension the `HINDSIGHT_API_<SLOT>_*` settings with the prefix removed, so both get `API_KEY` (the admin key), `CLIENT_KEYS` and `BANK_ACCESS`. `HINDSIGHT_BANK_ACCESS_CODE` holds a digest of the extension's code, so a charm upgrade with new code restarts the API.
+- The tenant extension compares the bearer token in constant time with the admin key and every client key, and sets the request's `tenant_id` to the client's name, or `admin`. Every caller uses Hindsight's one schema.
+- The validator decides each hook from `tenant_id`. Hindsight's `validate_bank_read` and `validate_bank_write` name the operation with a read or a write enum, so new operations need no change. Requests marked `internal`, Hindsight's own background work, pass: their request was checked when it was made. A request with no recognised `tenant_id` is refused.
+- Hindsight resolves aliases, a clone's or import's target bank, and a reflect's linked knowledge banks before calling the hooks, as the caller, so the validator always sees real bank ids.
+- The admin key's bank list declares every bank. A client's list is filtered by its patterns, and Hindsight pages it afterwards.
+- `filter_mcp_tools` only narrows what MCP offers, by the session's bank: the bank in `/mcp/<bank>/`, or `HINDSIGHT_MCP_BANK_ID` (`default`) on `/mcp/`. Each tool call reaches the same engine hooks as HTTP.

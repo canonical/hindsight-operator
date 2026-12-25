@@ -22,8 +22,7 @@ description: |
   Provider API keys are supplied through a Juju user secret, so credentials
   never appear in plaintext `juju config` output.
 
-  Hindsight is licensed Apache-2.0 by Vectorize. This charm is an independent
-  packaging effort, also licensed Apache-2.0.
+  Hindsight 1.4.1 uses the MIT License. This independent charm uses Apache-2.0.
 
 links:
   source:
@@ -71,7 +70,7 @@ resources:
     description: >
       OCI image providing the Hindsight API (/app/api/.venv) and Control Plane
       (/app/control-plane). Defaults to the upstream standalone image.
-    upstream-source: ghcr.io/vectorize-io/hindsight:0.9.2
+    upstream-source: ghcr.io/vectorize-io/hindsight:1.4.1
 
 storage:
   data:
@@ -171,10 +170,11 @@ config:
             read-banks: ["*"]
 
         Each client's API key comes from the `access-keys` secret. When set,
-        a gateway in front of the API checks every request: a key only sees and
-        uses its banks, and anything else is refused. The admin key
-        (`tenant-api-key` in `env-secret`, required) keeps full access, and the
-        Control Plane uses it. Leave empty to turn per-key access off.
+        Hindsight checks every bank operation against these patterns: a key
+        only sees and uses its banks, memory and knowledge banks alike. The
+        admin key (`tenant-api-key` in `env-secret`, required) keeps full
+        access, and the Control Plane uses it. Leave empty to turn per-key
+        access off.
     access-keys:
       type: secret
       description: >

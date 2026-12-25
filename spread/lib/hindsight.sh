@@ -114,3 +114,34 @@ retain() {  # retain <who> <bank> <text>
 recall() {  # recall <who> <bank> <query>
     as "$1" POST "/v1/default/banks/$2/memories/recall" "$(jq -nc --arg q "$3" '{query: $q}')"
 }
+
+# MCP over streamable HTTP. mcp_open <who> <path> starts a session and sets
+# MCP_SESSION; mcp_send <who> <path> <json> sends one message in it and sets
+# STATUS and BODY to the JSON-RPC answer, taken from the event stream.
+mcp_open() {
+    local who=$1 path=$2 key
+    case "${who}" in admin) key="${ADMIN_KEY}" ;; *) key="${KEYS[$who]}" ;; esac
+    MCP_SESSION=$(curl -sS -D - -o /dev/null -X POST "${HINDSIGHT}${path}" \
+        -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+        -H "Authorization: Bearer ${key}" \
+        --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"spread","version":"0"}}}' \
+        | awk -F': ' 'tolower($1) == "mcp-session-id" {print $2}' | tr -d '\r')
+    mcp_send "${who}" "${path}" '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+}
+
+mcp_send() {
+    local who=$1 path=$2 body=$3 key
+    case "${who}" in admin) key="${ADMIN_KEY}" ;; *) key="${KEYS[$who]}" ;; esac
+    STATUS=$(curl -sS -o /tmp/hindsight-mcp -w '%{http_code}' -X POST "${HINDSIGHT}${path}" \
+        -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+        -H "Authorization: Bearer ${key}" -H "Mcp-Session-Id: ${MCP_SESSION}" --data "${body}")
+    BODY=$(sed -n 's/^data: //p' /tmp/hindsight-mcp | tail -n 1)
+    [ -n "${BODY}" ] || BODY=$(cat /tmp/hindsight-mcp)
+}
+
+# mcp_tools <who> <path>: the tools the key is offered there, sorted and space-separated.
+mcp_tools() {
+    mcp_open "$1" "$2"
+    mcp_send "$1" "$2" '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+    echo "${BODY}" | jq -r '[.result.tools[].name] | sort | join(" ")'
+}

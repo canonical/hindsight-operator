@@ -45,6 +45,17 @@ def test_channel_serves_expected_revision(juju: jubilant.Juju):
         assert app.charm_rev == int(EXPECTED_REVISION)
 
 
+def test_published_image_and_memory_features(juju: jubilant.Juju):
+    """The charm and its separately released image must agree."""
+    image = METADATA["resources"]["hindsight-image"]["upstream-source"]
+    response = http(juju, UNIT, "GET", "/version")
+    assert response.status == 200, response.body
+    version = response.json()
+    assert version["api_version"] == image.rsplit(":", 1)[1]
+    assert version["features"]["sessions"]
+    assert version["features"]["knowledge_banks"]
+
+
 def test_api_health(juju: jubilant.Juju):
     response = http(juju, UNIT, "GET", "/health")
     assert response.status == 200, response.body

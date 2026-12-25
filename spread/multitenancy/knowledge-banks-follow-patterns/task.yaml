@@ -1,0 +1,19 @@
+summary: Knowledge banks follow the same patterns as memory banks
+
+execute: |
+  . "${PROJECT_PATH}/spread/lib/hindsight.sh"
+  load_state
+
+  expect 200 as alice POST /v1/default/knowledge-banks '{"bank_id":"alice-kb"}'
+  expect 403 as alice POST /v1/default/knowledge-banks '{"bank_id":"bob-kb"}'
+  expect 200 as admin POST /v1/default/knowledge-banks '{"bank_id":"bob-kb"}'
+
+  as bob GET /v1/default/knowledge-banks
+  echo "${BODY}" | jq -e '[.knowledge_banks[]?.bank_id, .banks[]?.bank_id] | index("alice-kb") == null' >/dev/null \
+    || { echo "FAIL: bob lists alice-kb: ${BODY}"; exit 1; }
+  echo "ok: bob does not list alice-kb"
+  expect 403 as bob POST /v1/default/knowledge-banks/alice-kb/search '{"query":"x"}'
+
+  # Linking another tenant's knowledge bank gives nothing: reflect skips it.
+  expect 200 as alice PATCH /v1/default/banks/alice-notes/config '{"updates":{"knowledge_banks":["bob-kb"]}}'
+  expect 200 as alice POST /v1/default/banks/alice-notes/reflect '{"query":"what is in bob-kb?"}'

@@ -15,11 +15,10 @@ from charm import HindsightCharm
 from defaults import (
     API_READY_CHECK,
     API_SERVICE,
+    BANK_ACCESS_DIR,
     CONTAINER,
     CONTROL_PLANE_CHECK,
     CONTROL_PLANE_SERVICE,
-    GATEWAY_DIR,
-    GATEWAY_SERVICE,
     PG0_DATA_DIR,
 )
 
@@ -148,8 +147,7 @@ def test_embedded_mode_plans_both_services(ctx, pg0_mount):
     out = ctx.run(ctx.on.pebble_ready(container), state)
 
     plan = out.get_container(CONTAINER).plan
-    assert set(plan.services) == {API_SERVICE, CONTROL_PLANE_SERVICE, GATEWAY_SERVICE}
-    assert plan.services[GATEWAY_SERVICE].startup == "disabled"
+    assert set(plan.services) == {API_SERVICE, CONTROL_PLANE_SERVICE}
     api = plan.services[API_SERVICE]
     assert api.user == "hindsight"
     assert api.command == "/app/api/.venv/bin/hindsight-api"
@@ -534,6 +532,20 @@ def test_crash_looping_api_says_where_to_look(ctx, pg0_mount, api_up):
     assert "pebble logs hindsight-api" in out.unit_status.message
 
 
+def test_relation_removed_without_storage_does_not_suggest_the_action(ctx, pg0_mount):
+    container = _container(pg0_mount)
+    state = _state(
+        containers={container},
+        storages=set(),
+        leader=True,
+        stored_states={_stored(external_database_used=True)},
+    )
+
+    out = ctx.run(ctx.on.update_status(), state)
+
+    assert out.unit_status == BlockedStatus("database relation removed: relate postgresql again")
+
+
 def _cp_ingress_state(pg0_mount, secret_content, *, cp_enabled=True, app_data=None):
     secret = testing.Secret(tracked_content=secret_content)
     relation = testing.Relation(
@@ -606,20 +618,6 @@ def test_api_ingress_is_unaffected_by_control_plane_gating(ctx, pg0_mount):
     assert json.loads(out.get_relation(relation.id).local_app_data["port"]) == 8888
 
 
-def test_relation_removed_without_storage_does_not_suggest_the_action(ctx, pg0_mount):
-    container = _container(pg0_mount)
-    state = _state(
-        containers={container},
-        storages=set(),
-        leader=True,
-        stored_states={_stored(external_database_used=True)},
-    )
-
-    out = ctx.run(ctx.on.update_status(), state)
-
-    assert out.unit_status == BlockedStatus("database relation removed: relate postgresql again")
-
-
 def _cp_running_state(pg0_mount, secret_content, *, related):
     secret = testing.Secret(tracked_content=secret_content)
     relations = (
@@ -687,7 +685,7 @@ auditor:
 """
 
 
-def _gateway_state(pg0_mount, *, env=None, keys=None, access=BANK_ACCESS):
+def _bank_access_state(pg0_mount, *, env=None, keys=None, access=BANK_ACCESS):
     env_secret = testing.Secret(tracked_content=env or {"tenant-api-key": "admin-key"})
     keys_secret = testing.Secret(
         tracked_content=keys or {"alice": "k-alice", "auditor": "k-auditor"}
@@ -704,59 +702,60 @@ def _gateway_state(pg0_mount, *, env=None, keys=None, access=BANK_ACCESS):
     )
 
 
-def test_bank_access_puts_the_gateway_in_front_of_the_api(ctx, pg0_mount):
-    """FR-012, FR-016."""
-    out = ctx.run(ctx.on.config_changed(), _gateway_state(pg0_mount))
+def test_bank_access_loads_the_extensions_into_the_api(ctx, pg0_mount):
+    """FR-012, FR-016: Hindsight itself checks every client request."""
+    out = ctx.run(ctx.on.config_changed(), _bank_access_state(pg0_mount))
 
     container = out.get_container(CONTAINER)
-    services = container.plan.services
-    api, gateway = services[API_SERVICE].environment, services[GATEWAY_SERVICE]
-    assert (api["HINDSIGHT_API_HOST"], api["HINDSIGHT_API_PORT"]) == ("127.0.0.1", "8890")
-    assert gateway.startup == "enabled"
-    assert "--port 8888" in gateway.command and "app:app_factory" in gateway.command
-    env = gateway.environment
-    assert env["HINDSIGHT_GATEWAY_UPSTREAM"] == "http://127.0.0.1:8890"
-    assert env["HINDSIGHT_GATEWAY_ADMIN_KEY"] == "admin-key"
-    assert json.loads(env["HINDSIGHT_GATEWAY_KEYS"]) == {
-        "alice": "k-alice",
-        "auditor": "k-auditor",
-    }
-    access = json.loads(env["HINDSIGHT_GATEWAY_ACCESS"])
-    assert access["alice"] == {"banks": ["alice-*"], "read-banks": ["shared"]}
-    assert container.service_statuses[GATEWAY_SERVICE] == pebble.ServiceStatus.ACTIVE
-    # The gateway's code, shipped with the charm, is in the workload.
+    api = container.plan.services[API_SERVICE].environment
+    # The API keeps its public port: there is nothing in front of it.
+    assert (api["HINDSIGHT_API_HOST"], api["HINDSIGHT_API_PORT"]) == ("0.0.0.0", "8888")
+    assert api["PYTHONPATH"] == BANK_ACCESS_DIR
+    assert api["HINDSIGHT_API_TENANT_EXTENSION"] == "bank_access.extension:BankAccessTenant"
+    assert (
+        api["HINDSIGHT_API_OPERATION_VALIDATOR_EXTENSION"]
+        == "bank_access.extension:BankAccessValidator"
+    )
+    for slot in ("TENANT", "OPERATION_VALIDATOR"):
+        assert api[f"HINDSIGHT_API_{slot}_API_KEY"] == "admin-key"
+        assert json.loads(api[f"HINDSIGHT_API_{slot}_CLIENT_KEYS"]) == {
+            "alice": "k-alice",
+            "auditor": "k-auditor",
+        }
+        access = json.loads(api[f"HINDSIGHT_API_{slot}_BANK_ACCESS"])
+        assert access["alice"] == {"banks": ["alice-*"], "read-banks": ["shared"]}
+    # The extension's code, shipped with the charm, is in the workload.
     fs = container.get_filesystem(ctx)
-    for name in ("app.py", "policy.py"):
-        assert (fs / GATEWAY_DIR.lstrip("/") / name).read_text().startswith("# Copyright")
+    for name in ("__init__.py", "policy.py", "extension.py"):
+        path = fs / BANK_ACCESS_DIR.lstrip("/") / "bank_access" / name
+        assert path.read_text().startswith("# Copyright")
     assert {p.port for p in out.opened_ports} == {8888, 9999}
 
 
-def test_new_gateway_code_restarts_the_gateway(ctx, pg0_mount, monkeypatch):
-    """New gateway code in an upgrade changes its Pebble service, so replan restarts it."""
-    first = ctx.run(ctx.on.config_changed(), _gateway_state(pg0_mount))
-    before = first.get_container(CONTAINER).plan.services[GATEWAY_SERVICE].environment
-    monkeypatch.setattr(charm_module, "_gateway_digest", lambda: "new-code")
+def test_new_extension_code_restarts_the_api(ctx, pg0_mount, monkeypatch):
+    """New extension code in an upgrade changes the API's plan, so replan restarts it."""
+    first = ctx.run(ctx.on.config_changed(), _bank_access_state(pg0_mount))
+    before = first.get_container(CONTAINER).plan.services[API_SERVICE].environment
+    monkeypatch.setattr(charm_module, "_bank_access_digest", lambda: "new-code")
 
     second = ctx.run(ctx.on.upgrade_charm(), first)
 
-    after = second.get_container(CONTAINER).plan.services[GATEWAY_SERVICE].environment
-    assert after["HINDSIGHT_GATEWAY_CODE"] == "new-code" != before["HINDSIGHT_GATEWAY_CODE"]
+    after = second.get_container(CONTAINER).plan.services[API_SERVICE].environment
+    assert (
+        after["HINDSIGHT_BANK_ACCESS_CODE"] == "new-code" != before["HINDSIGHT_BANK_ACCESS_CODE"]
+    )
 
 
-def test_without_bank_access_the_api_serves_directly(ctx, pg0_mount):
+def test_without_bank_access_only_the_admin_key_is_accepted(ctx, pg0_mount):
     """FR-014."""
-    state = _gateway_state(pg0_mount, access="")
+    out = ctx.run(ctx.on.config_changed(), _bank_access_state(pg0_mount, access=""))
 
-    out = ctx.run(ctx.on.config_changed(), state)
-
-    services = out.get_container(CONTAINER).plan.services
-    api = services[API_SERVICE].environment
-    assert (api["HINDSIGHT_API_HOST"], api["HINDSIGHT_API_PORT"]) == ("0.0.0.0", "8888")
-    assert services[GATEWAY_SERVICE].startup == "disabled"
-    # If Pebble's replan starts it anyway, it holds no port and needs no config.
-    assert services[GATEWAY_SERVICE].command == "sleep infinity"
-    statuses = out.get_container(CONTAINER).service_statuses
-    assert statuses.get(GATEWAY_SERVICE) != pebble.ServiceStatus.ACTIVE
+    api = out.get_container(CONTAINER).plan.services[API_SERVICE].environment
+    assert api["HINDSIGHT_API_TENANT_EXTENSION"] == (
+        "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
+    )
+    assert "HINDSIGHT_API_OPERATION_VALIDATOR_EXTENSION" not in api
+    assert "HINDSIGHT_API_TENANT_CLIENT_KEYS" not in api
 
 
 @pytest.mark.parametrize(
@@ -768,11 +767,12 @@ def test_without_bank_access_the_api_serves_directly(ctx, pg0_mount):
         ({"keys": {"alice": "admin-key", "auditor": "k"}}, "admin key"),
         ({"access": "alice: {writes: [x]}"}, "only 'banks' and 'read-banks'"),
         ({"access": "alice: {banks: [2024-01-01]}"}, "quote client names and bank patterns"),
+        ({"access": "admin: {banks: [x]}", "keys": {"admin": "k"}}, "invalid client name"),
     ],
 )
 def test_invalid_bank_access_blocks_and_starts_nothing(ctx, pg0_mount, kwargs, message):
     """FR-013."""
-    out = ctx.run(ctx.on.config_changed(), _gateway_state(pg0_mount, **kwargs))
+    out = ctx.run(ctx.on.config_changed(), _bank_access_state(pg0_mount, **kwargs))
 
     assert out.unit_status.name == "blocked"
     assert message in out.unit_status.message
