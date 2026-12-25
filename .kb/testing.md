@@ -52,7 +52,7 @@ The supported local setup is a throwaway LXD VM with its own MicroK8s controller
 
 ## Spread
 
-`spread.yaml` and `spread/multitenancy/` demonstrate per-key bank access as one task per scenario, each a `curl` script that prints an `ok:` line per check. The suite's setup bootstraps Juju on MicroK8s with the same `concierge.yaml` as CI when no controller exists, and deploys the charm named by `CRAFT_ARTIFACT`. `spread/lib/hindsight.sh` sends paths with `curl --path-as-is`, since most HTTP clients normalise `..` before sending.
+`spread.yaml` and `spread/multitenancy/` demonstrate per-key bank access as one task per scenario, each a `curl` script that prints an `ok:` line per check. The suite's setup bootstraps Juju on MicroK8s with the same `concierge.yaml` as CI when no controller exists, and deploys the charm named by `CRAFT_ARTIFACT`.
 
 ## CI
 
