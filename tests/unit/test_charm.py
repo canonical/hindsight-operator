@@ -685,7 +685,7 @@ auditor:
 """
 
 
-def _bank_access_state(pg0_mount, *, env=None, keys=None, access=BANK_ACCESS):
+def _bank_access_state(pg0_mount, *, env=None, keys=None, access=BANK_ACCESS, extra=None):
     env_secret = testing.Secret(tracked_content=env or {"tenant-api-key": "admin-key"})
     keys_secret = testing.Secret(
         tracked_content=keys or {"alice": "k-alice", "auditor": "k-auditor"}
@@ -698,8 +698,17 @@ def _bank_access_state(pg0_mount, *, env=None, keys=None, access=BANK_ACCESS):
             "env-secret": env_secret.id,
             "access-keys": keys_secret.id,
             "bank-access": access,
+            **(extra or {}),
         },
     )
+
+
+def test_bank_access_keeps_an_operators_python_path(ctx, pg0_mount):
+    """The extensions come first, and a PYTHONPATH from extra-env follows them."""
+    state = _bank_access_state(pg0_mount, extra={"extra-env": "PYTHONPATH=/opt/plugins"})
+    out = ctx.run(ctx.on.config_changed(), state)
+    api = out.get_container(CONTAINER).plan.services[API_SERVICE].environment
+    assert api["PYTHONPATH"] == f"{BANK_ACCESS_DIR}:/opt/plugins"
 
 
 def test_bank_access_loads_the_extensions_into_the_api(ctx, pg0_mount):
@@ -768,6 +777,9 @@ def test_without_bank_access_only_the_admin_key_is_accepted(ctx, pg0_mount):
         ({"access": "alice: {writes: [x]}"}, "only 'banks' and 'read-banks'"),
         ({"access": "alice: {banks: [2024-01-01]}"}, "quote client names and bank patterns"),
         ({"access": "admin: {banks: [x]}", "keys": {"admin": "k"}}, "invalid client name"),
+        ({"access": "[]"}, "must map client names"),
+        ({"access": "false"}, "must map client names"),
+        ({"access": "alice: {banks: ''}"}, "list of names or patterns"),
     ],
 )
 def test_invalid_bank_access_blocks_and_starts_nothing(ctx, pg0_mount, kwargs, message):

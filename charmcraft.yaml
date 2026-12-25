@@ -161,7 +161,7 @@ config:
       default: ""
       description: |
         Per-key access to memory banks, as YAML mapping each client name to the
-        banks it may use. `banks` are read and write; `read-banks` are read
+        banks it may use. `banks` are read and write, and `read-banks` are read
         only. Names may use shell-style patterns such as `team-a-*`.
 
           medic-agent:

@@ -97,8 +97,8 @@ def load_policy(admin_key: str, keys: Mapping[str, str], access: str) -> Policy:
             raise PolicyError(f"invalid client name {name!r}")
         if not isinstance(rules, dict) or set(rules) - {"banks", "read-banks"}:
             raise PolicyError(f"{name}: only 'banks' and 'read-banks' are allowed")
-        banks = rules.get("banks") or []
-        read_banks = rules.get("read-banks") or []
+        banks = rules.get("banks", [])
+        read_banks = rules.get("read-banks", [])
         for patterns in (banks, read_banks):
             if not isinstance(patterns, list) or not all(
                 isinstance(p, str) and p for p in patterns

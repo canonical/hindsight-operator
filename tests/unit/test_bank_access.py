@@ -137,6 +137,13 @@ def test_each_key_is_identified():
         (KEYS, json.dumps({"admin": {}}), "invalid client name"),
         (KEYS, json.dumps({"alice": {"write": ["x"]}}), "only 'banks' and 'read-banks'"),
         (KEYS, json.dumps({"alice": {"banks": "x"}}), "list of names or patterns"),
+        (KEYS, json.dumps({"alice": {"banks": ""}}), "list of names or patterns"),
+        (KEYS, json.dumps({"alice": {"banks": False}}), "list of names or patterns"),
+        (KEYS, json.dumps({"alice": {"read-banks": {}}}), "list of names or patterns"),
+        (KEYS, json.dumps({"alice": None}), "only 'banks' and 'read-banks'"),
+        (KEYS, "[]", "must map client names"),
+        (KEYS, "false", "must map client names"),
+        (KEYS, "0", "must map client names"),
         ({}, json.dumps({"alice": {}}), "no key for this client"),
         ({"alice": ADMIN_KEY}, json.dumps({"alice": {}}), "admin key or another client's"),
         ({"a": "k", "b": "k"}, json.dumps({"a": {}, "b": {}}), "admin key or another client's"),
@@ -272,3 +279,17 @@ def test_mcp_offers_each_key_only_the_tools_it_may_use(ext):
     assert offered("alice", "bob-notes") == frozenset()
     assert offered(ADMIN, "bob-notes") == tools
     assert offered(None, "alice-notes") == frozenset()
+
+
+def test_a_refusal_logs_the_client_and_the_reason_and_no_key(ext, caplog):
+    """FR-017."""
+    extension, _ = ext
+    validator = extension.BankAccessValidator(CONFIG)
+    with caplog.at_level("INFO", logger="hindsight.bank_access"):
+        _run(validator.validate_retain(_bank("alice", "shared")))
+        _run(validator.validate_recall(_bank("alice", "bob-notes")))
+    text = caplog.text
+    assert "denied alice: bank 'shared' is read-only" in text
+    assert "denied alice: this API key has no access to bank 'bob-notes'" in text
+    for key in (ADMIN_KEY, *KEYS.values()):
+        assert key not in text

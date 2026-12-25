@@ -182,7 +182,11 @@ def control_plane_environment(api_env: Mapping[str, str], secret_content: Mappin
 
 
 def bank_access_environment(
-    admin_key: str, keys: Mapping[str, str], access_json: str, code_digest: str
+    admin_key: str,
+    keys: Mapping[str, str],
+    access_json: str,
+    code_digest: str,
+    python_path: str = "",
 ) -> dict[str, str]:
     """API settings that load the per-key bank access extensions.
 
@@ -193,7 +197,7 @@ def bank_access_environment(
     """
     keys_json = json.dumps(dict(keys), sort_keys=True)
     env = {
-        "PYTHONPATH": BANK_ACCESS_DIR,
+        "PYTHONPATH": ":".join(p for p in (BANK_ACCESS_DIR, python_path) if p),
         TENANT_EXTENSION: BANK_ACCESS_TENANT,
         "HINDSIGHT_API_OPERATION_VALIDATOR_EXTENSION": BANK_ACCESS_VALIDATOR,
         "HINDSIGHT_BANK_ACCESS_CODE": code_digest,

@@ -227,6 +227,6 @@ class BankAccessValidator(OperationValidatorExtension):
         caller = self._caller(request_context)
         if caller == ADMIN:
             return tools
-        if caller is None or not caller.can_read(bank_id):
+        if caller is None or not bank_id or not caller.can_read(bank_id):
             return frozenset()
         return tools if caller.can_write(bank_id) else tools & READ_TOOLS

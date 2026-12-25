@@ -326,9 +326,11 @@ class HindsightCharm(ops.CharmBase):
     ) -> dict[str, str]:
         """Validate the per-key bank access settings; raise StatusError if invalid."""
         try:
-            access = yaml.safe_load(bank_access) or {}
+            access = yaml.safe_load(bank_access)
         except yaml.YAMLError as exc:
             raise StatusError(ops.BlockedStatus("bank-access is not valid YAML")) from exc
+        if access is None:  # a document of only comments
+            access = {}
         admin_key = api_env.get(hindsight_env.TENANT_API_KEY, "")
         if not admin_key:
             raise StatusError(
@@ -347,7 +349,7 @@ class HindsightCharm(ops.CharmBase):
         except bank_access_policy.PolicyError as exc:
             raise StatusError(ops.BlockedStatus(f"bank-access: {exc}")) from exc
         return hindsight_env.bank_access_environment(
-            admin_key, keys, access_json, _bank_access_digest()
+            admin_key, keys, access_json, _bank_access_digest(), api_env.get("PYTHONPATH", "")
         )
 
     def _push_bank_access(self) -> None:

@@ -10,6 +10,8 @@ image is covered, and that turning the feature off leaves only the admin key.
 
 from __future__ import annotations
 
+import re
+
 import jubilant
 import pytest
 
@@ -135,10 +137,10 @@ def test_a_clone_or_alias_is_held_to_the_real_banks(juju: jubilant.Juju):
         {"alias": "bob-x"},
         token=KEYS["alice"],
     )
-    if alias.status == 201:
-        # Bob's requests to the name reach Alice's bank, and are refused.
-        recall = "/v1/default/banks/bob-x/memories/recall"
-        assert http(juju, UNIT, "POST", recall, {"query": "x"}, token=KEYS["bob"]).status == 403
+    assert alias.status == 201, alias.body
+    # Bob's requests to the name reach Alice's bank, and are refused.
+    recall = "/v1/default/banks/bob-x/memories/recall"
+    assert http(juju, UNIT, "POST", recall, {"query": "x"}, token=KEYS["bob"]).status == 403
 
 
 def test_knowledge_banks_follow_the_same_patterns(juju: jubilant.Juju):
@@ -157,48 +159,90 @@ def test_knowledge_banks_follow_the_same_patterns(juju: jubilant.Juju):
     assert http(juju, UNIT, "POST", search, {"query": "x"}, token=KEYS["bob"]).status == 403
 
 
-def _bank_routes(juju):
-    """Every route under a bank in the pinned image's OpenAPI document."""
+_ID = "00000000-0000-4000-8000-000000000000"
+
+
+def _deref(spec, schema):
+    for _ in range(20):
+        if not isinstance(schema, dict) or "$ref" not in schema:
+            break
+        node = spec
+        for part in schema["$ref"].lstrip("#/").split("/"):
+            node = node[part]
+        schema = node
+    return schema or {}
+
+
+def _example(spec, schema, depth=0):
+    """A value of the schema with only its required fields, and one item in each list."""
+    schema = _deref(spec, schema)
+    if depth > 6:
+        return None
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            options = [o for o in schema[key] if _deref(spec, o).get("type") != "null"]
+            return _example(spec, options[0] if options else {}, depth + 1)
+    if "allOf" in schema:
+        return _example(spec, schema["allOf"][0], depth + 1)
+    if "enum" in schema:
+        return schema["enum"][0]
+    if schema.get("default") is not None:
+        return schema["default"]
+    kind = schema.get("type")
+    if kind == "object" or "properties" in schema:
+        props = schema.get("properties", {})
+        return {k: _example(spec, props.get(k, {}), depth + 1) for k in schema.get("required", [])}
+    if kind == "array":
+        return [_example(spec, schema.get("items", {}), depth + 1)]
+    if kind in ("integer", "number"):
+        return max(1, schema.get("minimum", 1))
+    if kind == "boolean":
+        return False
+    if kind == "string":
+        return {"uuid": _ID, "date-time": "2026-01-01T00:00:00Z"}.get(schema.get("format"), "x")
+    return {}
+
+
+def _bank_requests(juju, bank):
+    """A request to every route under a bank in the pinned image's OpenAPI document.
+
+    Each path parameter is filled in, and each JSON body has its schema's
+    required fields, so that most requests pass Hindsight's input checks and
+    reach the validator. Knowledge banks created with the bank in the body are
+    checked by test_knowledge_banks_follow_the_same_patterns.
+    """
     spec = http(juju, UNIT, "GET", "/openapi.json").json()
     for path, operations in spec["paths"].items():
         if "{bank_id}" not in path:
             continue
-        for method in operations:
-            if method in {"get", "post", "put", "patch", "delete"}:
-                yield method.upper(), path
+        concrete = re.sub(r"\{[^}]+\}", _ID, path.replace("{bank_id}", bank))
+        for method, operation in operations.items():
+            if method not in {"get", "post", "put", "patch", "delete"}:
+                continue
+            body = _deref(spec, operation.get("requestBody")).get("content", {})
+            schema = body.get("application/json", {}).get("schema")
+            yield method.upper(), path, concrete, _example(spec, schema) if schema else None
 
 
 def test_every_bank_route_is_refused_to_a_key_without_access(juju: jubilant.Juju):
-    """FR-008, SC-001: Hindsight asks the validator on every bank route of this image."""
-    allowed = []
-    for method, path in _bank_routes(juju):
-        concrete = path.replace("{bank_id}", "private")
-        for name in (
-            "document_id",
-            "memory_id",
-            "mental_model_id",
-            "operation_id",
-            "directive_id",
-            "webhook_id",
-            "session_id",
-            "entity_id",
-            "alias",
-            "chunk_id",
-            "request_id",
-            "audit_log_id",
-            "path",
-            "page_id",
-            "node_id",
-            "observation_id",
-            "index",
-            "unit_id",
-            "tag",
-        ):
-            concrete = concrete.replace("{" + name + "}", "x").replace("{" + name + ":path}", "x")
-        status = http(juju, UNIT, method, concrete, {}, token=KEYS["bob"]).status
-        if status < 400 or status >= 500:
-            allowed.append((method, path, status))
-    assert not allowed, f"routes not refused to a key without access: {allowed}"
+    """FR-008, SC-001: Hindsight asks the validator on every bank route of this image.
+
+    A route that does not answer 403 must answer the admin key the same way:
+    then the request was refused for its input before any key was considered,
+    and showed nothing of the bank.
+    """
+    refused, unexplained = 0, []
+    for method, path, concrete, body in _bank_requests(juju, "sweep-nobody"):
+        status = http(juju, UNIT, method, concrete, body, token=KEYS["bob"]).status
+        if status == 403:
+            refused += 1
+            continue
+        admin = http(juju, UNIT, method, concrete, body, token=ADMIN).status
+        if not 400 <= status < 500 or status != admin:
+            unexplained.append((method, path, status, admin))
+    assert not unexplained, f"routes not refused to a key without access: {unexplained}"
+    # Most requests are valid, so the sweep shows the validator, not input checks.
+    assert refused >= 100, refused
 
 
 def _initialize():
