@@ -66,17 +66,26 @@ def deployed(juju: jubilant.Juju, charm, resources):
             "access-keys": keys,
             "grants-key": grants,
             "bank-access": "alice: {banks: [alice-*]}",
+        },
+    )
+    wait_active(juju)
+    # The issuer writes the certificate the API is then told to trust. Hindsight
+    # does not start while SSL_CERT_FILE names a file that does not exist.
+    source = (Path(__file__).parent / "member_issuer.py").read_text()
+    _put_file(juju, f"{ISSUER_DIR}/member_issuer.py", source)
+    _put_file(juju, f"{ISSUER_DIR}/layer.yaml", LAYER)
+    workload(juju, UNIT, f"/charm/bin/pebble add it-issuer {ISSUER_DIR}/layer.yaml")
+    workload(juju, UNIT, "/charm/bin/pebble start it-issuer")
+    juju.wait(lambda _: "ca.pem" in workload(juju, UNIT, f"ls {ISSUER_DIR}"), timeout=120)
+    juju.config(
+        APP,
+        {
             "member-issuer": "https://localhost:8443",
             "member-audience": "hindsight",
             "extra-env": f"SSL_CERT_FILE={ISSUER_DIR}/ca.pem",
         },
     )
     wait_active(juju)
-    source = (Path(__file__).parent / "member_issuer.py").read_text()
-    _put_file(juju, f"{ISSUER_DIR}/member_issuer.py", source)
-    _put_file(juju, f"{ISSUER_DIR}/layer.yaml", LAYER)
-    workload(juju, UNIT, f"/charm/bin/pebble add it-issuer {ISSUER_DIR}/layer.yaml")
-    workload(juju, UNIT, "/charm/bin/pebble start it-issuer")
     for bank in ("alice-notes", "other-team"):
         assert http(juju, UNIT, "PUT", f"/v1/default/banks/{bank}", {}, token=ADMIN).status == 200
 
