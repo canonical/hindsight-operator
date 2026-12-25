@@ -71,7 +71,7 @@ resources:
     description: >
       OCI image providing the Hindsight API (/app/api/.venv) and Control Plane
       (/app/control-plane). Defaults to the upstream standalone image.
-    upstream-source: ghcr.io/vectorize-io/hindsight:0.9.2
+    upstream-source: ghcr.io/vectorize-io/hindsight:1.4.1
 
 storage:
   data:

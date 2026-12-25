@@ -43,6 +43,12 @@ juju config hindsight llm-provider=openai llm-model=gpt-4o-mini \
 
 If the model has a proxy (`juju-https-proxy`), the charm passes it to Hindsight, and the proxy must allow your provider's host. Nothing else needs internet access: the charm runs Hindsight's bundled models offline. To use a different local model, set `HF_HUB_OFFLINE=0` in `extra-env`, and allow `huggingface.co` if proxied. Secret keys become Hindsight environment variables: `llm-api-key` becomes `HINDSIGHT_API_LLM_API_KEY`, and so on. Setting `tenant-api-key` turns on API-key authentication, and `hindsight-cp-access-key` protects the Control Plane. Use `extra-env` for any other non-secret setting.
 
+### Upgrading
+
+The charm runs Hindsight 1.4.1. When a new charm revision brings a newer Hindsight, Hindsight migrates its database on its first start, and the migrations cannot be undone. Back up the database before refreshing: with an external PostgreSQL, use the PostgreSQL charm's `create-backup` action, and with the embedded database, copy the `data` volume. The first start after a large upgrade takes longer while Hindsight rewrites its biggest tables.
+
+Hindsight 1.4.1 turns on knowledge banks and sessions by default. A knowledge bank that embeds with the bundled local model needs about 4 GB more memory. Set `HINDSIGHT_API_ENABLE_KB=false` or `HINDSIGHT_API_ENABLE_SESSIONS=false` in `extra-env` to turn either off.
+
 ## Relations / Integrations
 
 ### Database
@@ -56,6 +62,8 @@ juju deploy hindsight --channel latest/edge --config allow-embedded-database=fal
 juju integrate hindsight postgresql-k8s
 juju add-unit hindsight -n 2
 ```
+
+Hindsight also uses the `btree_gin` extension when it can create it, to index tags: enable it too (`plugin_btree_gin_enable=true`, or `plugin-btree-gin-enable=true` on the 16 track). Without it, Hindsight skips those indexes.
 
 With pgvector older than 0.8.0, also set `ann-iterative-scan=false`. Hindsight otherwise logs a warning and drops the setting, and filtered searches can return fewer results either way.
 

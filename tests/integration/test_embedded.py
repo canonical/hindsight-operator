@@ -84,6 +84,9 @@ def test_tenant_api_key_from_secret_enforces_auth(juju: jubilant.Juju):
 
     bank = "/v1/default/banks/auth-it/memories/recall"
     assert http(juju, UNIT, "POST", bank, {"query": "x"}).status == 401
+    # Hindsight 1.4.1 recalls only from a bank that exists.
+    created = http(juju, UNIT, "PUT", "/v1/default/banks/auth-it", {}, token="it-token")
+    assert created.status == 200, created.body
     assert http(juju, UNIT, "POST", bank, {"query": "x"}, token="it-token").status == 200
 
     juju.config(APP, reset=["env-secret"])
