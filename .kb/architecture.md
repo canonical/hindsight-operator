@@ -36,6 +36,14 @@ While `bank-access` is set, Hindsight loads the extensions in `src/bank_access/`
 
 The charm validates `bank-access` with `src/bank_access/policy.py`, the same module the extensions enforce. Do not parse or check the configuration a second way.
 
+## §8 - Members are judged by their grants
+
+Members and applications are checked by the same validator as client keys, from the request's `tenant_id`. A grantee's access is read and write on exactly the banks granted to it, less deleting a bank. Do not add a second way to decide a member's request.
+
+## §9 - Grants in their own schema
+
+Grants live in the `bank_access` schema of Hindsight's database. The extensions never write Hindsight's own tables, and the grants API creates a bank through Hindsight's engine, as the admin.
+
 
 # Concepts
 
@@ -45,7 +53,7 @@ The charm validates `bank-access` with `src/bank_access/policy.py`, the same mod
 - `src/hindsight_env.py`: config, secret and relation data to environment variables for the API and Control Plane.
 - `src/workload.py`: the Pebble layer. Two services, `hindsight-api` and `hindsight-control-plane`, and their checks.
 - `src/defaults.py`: container paths, ports, service, check and relation names.
-- `src/bank_access/`: per-key bank access, shipped in the charm and pushed into the workload container. `policy.py` is pure: configuration parsing, bank patterns and key identification. `extension.py` holds Hindsight's tenant and operation validator extensions.
+- `src/bank_access/`: per-key bank access, shipped in the charm and pushed into the workload container. `policy.py` is pure: configuration parsing, bank patterns and key identification. `extension.py` holds Hindsight's tenant and operation validator extensions. `members.py` verifies member and application tokens, `grants.py` keeps grants in PostgreSQL, and `grants_api.py` is the HTTP extension that serves the grants API.
 - `lib/charms/`: vendored charm libraries, `data_platform_libs.v0.data_interfaces` and `traefik_k8s.v2.ingress`. Update them with `charmcraft fetch-libs`, never by hand.
 
 ## Workload
@@ -82,3 +90,12 @@ The charm validates `bank-access` with `src/bank_access/policy.py`, the same mod
 - Hindsight resolves aliases, a clone's or import's target bank, and a reflect's linked knowledge banks before calling the hooks, as the caller, so the validator always sees real bank ids.
 - The admin key's bank list scope includes every bank. A client's list is filtered by its patterns, and Hindsight pages it afterwards.
 - `filter_mcp_tools` only narrows what MCP offers, by the session's bank: the bank in `/mcp/<bank>/`, or `HINDSIGHT_MCP_BANK_ID` (`default`) on `/mcp/`. Each tool call reaches the same engine hooks as HTTP.
+
+## Member bank access
+
+- `member-issuer`, `member-audience` and the `grants-key` secret turn it on. The extensions are loaded while either `bank-access` or `member-issuer` is set, and `bank_access.grants_api:GrantsApi` is named in `HINDSIGHT_API_HTTP_EXTENSION`, which Hindsight mounts under `/ext/`.
+- The tenant extension first compares the bearer value with the admin key, the grants key and every client key. Only a value that matches none, and has the three dot-separated parts of a JSON Web Token, is verified as a token. The grants key's `tenant_id` is refused by every validator hook.
+- Tokens are verified with PyJWT from the image, against the keys at the `jwks_uri` of `<member-issuer>/.well-known/openid-configuration`, accepting only asymmetric algorithms. The keys are cached for ten minutes, and a token with a key ID the cache does not hold refetches them, at most once a minute. The issuer is reached through the model's proxy, as the LLM provider is.
+- A token with no `email` that is not an application's is looked up at the issuer's `userinfo_endpoint` with the token itself. The answer must name the token's `sub`, and is held, keyed by the token's SHA-256, until the token expires.
+- A member's `tenant_id` is `member:<email>` and an application's `app:<client id>`. Client names cannot contain `:`, so the marks never meet a client's name.
+- Grants are one table, `bank_access.grants (bank_id, grantee, granted_at)`, created on startup if it is missing, on the connection pool of Hindsight's engine. The validator reads a caller's grants on every request, so a change applies at once on every unit.

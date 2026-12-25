@@ -119,6 +119,37 @@ Hindsight itself checks every operation on a bank: the charm loads its own tenan
 
 An invalid `bank-access`, a client without a key, or a missing admin key blocks the unit with a message. Clear `bank-access` to turn the feature off: the API then accepts only the admin key.
 
+## Member bank access
+
+Let people reach the banks granted to their email, and your teams' applications the banks granted to their client ID, with tokens from your identity provider. A provisioning system, such as the agent provisioner, grants and withdraws the banks. Put the key it uses in a secret, and name your OpenID Connect issuer and the audience its tokens are issued for:
+
+```shell
+juju add-secret hindsight-grants-key key=$(openssl rand -hex 32)
+juju grant-secret hindsight-grants-key hindsight
+juju config hindsight grants-key=secret:<id> \
+  member-issuer=https://identity.example.com \
+  member-audience=hindsight
+```
+
+Member access needs the admin key (`tenant-api-key` in `env-secret`), as per-key access does, and works alongside it.
+
+A member or an application sends its token as `Authorization: Bearer <token>`. Hindsight checks the token's signature against the issuer's published keys, and its issuer, audience and expiry. A token with a verified `email` claim is a member's. A token with no email, whose `client_id` is its `sub`, is an application's, as the `client_credentials` grant issues. Either one then:
+
+- lists, recalls from, reflects on, stores in and changes only the banks granted to it
+- is offered on `/mcp/<bank>/` the bank's MCP tools, on a granted bank only
+- cannot delete a bank, or create one that is not granted to it
+
+The provisioning system sends the grants key as `Authorization: Bearer <key>` to the grants API, which Hindsight serves under `/ext/`. The key reaches nothing else, so it cannot read memories. A grantee is an email or a client ID:
+
+| Request | Effect |
+|---|---|
+| `PUT /ext/admin/banks/<bank>` | creates the bank if it does not exist |
+| `GET /ext/admin/banks/<bank>/grants` | lists the bank's grantees, as `{"grants": [...]}`, or 404 if there is no such bank |
+| `PUT /ext/admin/banks/<bank>/grants/<grantee>` | grants the bank, or 404 if there is no such bank |
+| `DELETE /ext/admin/banks/<bank>/grants/<grantee>` | withdraws the grant, or 404 if there is none |
+
+The agent provisioner reaches it with `HINDSIGHT_URL` set to `https://<hindsight>/ext`. A grant applies to the grantee's next request on every unit. Grants are kept in Hindsight's database, in a schema of their own, so they are shared by every unit and kept when member access is turned off. Clear `member-issuer` to turn member access off.
+
 ## Security
 
 Without `tenant-api-key`, the API accepts unauthenticated requests from anything that can reach it. Set a tenant key before exposing the API.
