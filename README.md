@@ -110,12 +110,12 @@ auditor:
 
 Clients send their key as `Authorization: Bearer <key>`. A key then:
 
-- lists, recalls from and reflects on only the banks it may read
+- lists, recalls from, reflects on and searches only the banks it may read
 - stores in, changes, deletes and creates only banks matching its `banks`
-- gets on `/mcp/<bank>/` only the MCP tools its access to that bank allows
-- is refused anything that spans banks: `/metrics`, chunks and files fetched by ID, and the multi-bank `/mcp/` endpoint
+- is offered on `/mcp/<bank>/` only the MCP tools its access to that bank allows. The multi-bank `/mcp/` uses Hindsight's default bank, so a client that cannot read it is offered nothing there
+- is held to the same patterns for knowledge banks, sessions, aliases, clones, and MCP tools that name their bank
 
-Anything the charm does not recognise as an operation on one bank is refused to client keys, and each refusal is logged with the client's name, never its key. The admin key (`tenant-api-key` in `env-secret`, required) keeps full access, and the Control Plane uses it. All banks stay in one database schema: a gateway in the Hindsight pod enforces the access, not PostgreSQL.
+Hindsight itself checks every operation on a bank: the charm loads its own tenant and operation validator extensions into the API. Each refusal is logged with the client's name, never its key. The admin key (`tenant-api-key` in `env-secret`, required) keeps full access, and the Control Plane uses it. All banks stay in one database schema. Hindsight serves `/metrics` without authentication either way.
 
 An invalid `bank-access`, a client without a key, or a missing admin key blocks the unit with a message. Clear `bank-access` to turn the feature off: the API then accepts only the admin key.
 
