@@ -28,6 +28,15 @@ A unit that has served from the `database` relation never switches to the embedd
 The workload is the upstream `ghcr.io/vectorize-io/hindsight` image, pinned by `upstream-source` in `charmcraft.yaml`. `src/defaults.py` mirrors its container layout. Update both together when the image changes its paths, user or ports.
 
 
+## §6 - Per-key access is checked inside Hindsight
+
+While `bank-access` is set, Hindsight loads the extensions in `src/bank_access/` and asks them about every operation on a bank. Nothing in front of the API repeats the checks. Before changing the pinned image, check that its validator hooks still cover every bank route, as the integration tests do, and that `extension.py` still matches the hook signatures.
+
+## §7 - One policy
+
+The charm validates `bank-access` with `src/bank_access/policy.py`, the same module the extensions enforce. Do not parse or check the configuration a second way.
+
+
 # Concepts
 
 ## Modules
@@ -36,6 +45,7 @@ The workload is the upstream `ghcr.io/vectorize-io/hindsight` image, pinned by `
 - `src/hindsight_env.py`: config, secret and relation data to environment variables for the API and Control Plane.
 - `src/workload.py`: the Pebble layer. Two services, `hindsight-api` and `hindsight-control-plane`, and their checks.
 - `src/defaults.py`: container paths, ports, service, check and relation names.
+- `src/bank_access/`: per-key bank access, shipped in the charm and pushed into the workload container. `policy.py` is pure: configuration parsing, bank patterns and key identification. `extension.py` holds Hindsight's tenant and operation validator extensions.
 - `lib/charms/`: vendored charm libraries, `data_platform_libs.v0.data_interfaces` and `traefik_k8s.v2.ingress`. Update them with `charmcraft fetch-libs`, never by hand.
 
 ## Workload
@@ -55,9 +65,20 @@ The workload is the upstream `ghcr.io/vectorize-io/hindsight` image, pinned by `
 
 - `env-secret` names a Juju secret. Each key becomes an environment variable: `llm-api-key` becomes `HINDSIGHT_API_LLM_API_KEY`. `tenant-api-key` turns on the API-key tenant extension, and `hindsight-cp-access-key` protects the Control Plane.
 - `extra-env` passes other non-secret Hindsight settings.
+- `bank-access` maps client names to `banks` and `read-banks` patterns, and `access-keys` names a Juju secret mapping client names to their keys. Per-key access needs `tenant-api-key` as the admin key.
 - `ann-iterative-scan=false` is for pgvector older than 0.8.0.
 
 ## Relations
 
 - `database` (`postgresql_client`, limit 1, optional).
 - `ingress` (`ingress`): the API only, with the path prefix stripped. The Control Plane cannot be served under a prefix.
+
+## Per-key bank access
+
+- Off (`bank-access` empty): a `tenant-api-key` turns on Hindsight's built-in `ApiKeyTenantExtension`, which accepts only the admin key.
+- On: the charm pushes `src/bank_access/` to `/home/hindsight/.hindsight-extensions`, puts that directory on the API's `PYTHONPATH`, and names `bank_access.extension:BankAccessTenant` in `HINDSIGHT_API_TENANT_EXTENSION` and `bank_access.extension:BankAccessValidator` in `HINDSIGHT_API_OPERATION_VALIDATOR_EXTENSION`. Hindsight passes each extension the `HINDSIGHT_API_<SLOT>_*` settings with the prefix removed, so both get `API_KEY` (the admin key), `CLIENT_KEYS` and `BANK_ACCESS`. `HINDSIGHT_BANK_ACCESS_CODE` holds a digest of the extension's code, so a charm upgrade with new code restarts the API.
+- The tenant extension compares the bearer token in constant time with the admin key and every client key, and sets the request's `tenant_id` to the client's name, or `admin`. Every caller uses Hindsight's one schema.
+- The validator decides each hook from `tenant_id`. Hindsight's `validate_bank_read` and `validate_bank_write` name the operation with a read or a write enum, so new operations need no change. Requests marked `internal`, Hindsight's own background work, pass: their request was checked when it was made. A request with no recognized `tenant_id` is refused.
+- Hindsight resolves aliases, a clone's or import's target bank, and a reflect's linked knowledge banks before calling the hooks, as the caller, so the validator always sees real bank ids.
+- The admin key's bank list scope includes every bank. A client's list is filtered by its patterns, and Hindsight pages it afterwards.
+- `filter_mcp_tools` only narrows what MCP offers, by the session's bank: the bank in `/mcp/<bank>/`, or `HINDSIGHT_MCP_BANK_ID` (`default`) on `/mcp/`. Each tool call reaches the same engine hooks as HTTP.
